@@ -1,5 +1,4 @@
-// Track-relative placement: a lap placed on the 3D track model by where
-// Garmin says it was, not by its GPS.
+// The reference frame for track-relative placement.
 //
 // Garmin measures each sample along its mean line (distance) and across the
 // road (lateral_position: 0 at the left edge, 1 at the right). The model's
@@ -8,17 +7,19 @@
 // survey. So the two lines are tied together station by station: each point
 // of Garmin's line is projected onto the model's centre line, giving the
 // distance along the model that Garmin's distance stands for (smoothed, and
-// never running backwards). A sample then goes to that point of the model's
-// centre, and across the model's road by the same share of its width that
-// Garmin measured across the real one. Everything placed this way (the car,
-// the lines, the coaching marks) agrees with the model, and the car keeps
-// the line it drove on the real road.
+// never running backwards). The lane reading gives a lateral target at that
+// station. lanePlacement.ts combines it with the motion measured by GPS.
 
 import type { TrackEdges } from './align'
 import type { RoadModel } from './road'
 
 /** A point of the model's road: its centre, the unit vector across it (+ left) and along it, and half its width. */
 export interface FramePoint { x: number; z: number; ax: number; az: number; fx: number; fz: number; half: number }
+
+/** Device position in metres left of the centre. A fixed width ignores local widening. */
+export function laneOffset(point: FramePoint, share: number, widthM?: number): number {
+  return (0.5 - share) * (widthM ?? 2 * point.half)
+}
 
 /** How far Garmin's line runs from the model's centre (metres), and how much of it could be tied to the model. */
 export interface FrameStats {
@@ -33,8 +34,6 @@ export interface FrameStats {
 const MAX_TIE_M = 20
 /** Smoothing of the tie between the lines, Garmin stations either way (≈ metres). */
 const TIE_SMOOTH = 8
-/** Lane positions are smoothed over this many samples either way (≈ metres). */
-export const LANE_SMOOTH = 4
 /** The model's road width is judged against the median of this many stations either way. */
 const WIDTH_WINDOW = 8
 /** A station whose half width is this far from that median is a spike (a pit or service road joining, an edge astray). */
@@ -47,7 +46,6 @@ export class TrackFrame {
   private readonly L: number
   /** Model arc length (unwrapped) at each of Garmin's stations. */
   private readonly uAt: Float64Array
-  private hint = -1
   // The model's road as used here: its centre, across vector and half width, with spikes bridged.
   private readonly cx: Float64Array
   private readonly cz: Float64Array
@@ -92,8 +90,8 @@ export class TrackFrame {
       raw[i] += lift
       last = raw[i]
     }
-    this.uAt = fillGaps(raw, road.dist)
-    this.uAt = smoothRun(this.uAt, TIE_SMOOTH)
+    const ties = fillGaps(raw, road.dist)
+    this.uAt = smoothTies(ties, road.dist, road.totalM, road.closed && edges.closed ? this.L : 0)
     for (let i = 1; i < m; i++) if (this.uAt[i] < this.uAt[i - 1]) this.uAt[i] = this.uAt[i - 1]
 
     apart.sort((a, b) => a - b)
@@ -149,10 +147,13 @@ export class TrackFrame {
     const road = this.road
     let d = dist
     if (road.closed && road.totalM > 0) d = ((d % road.totalM) + road.totalM) % road.totalM
-    const i = road.stationAt(d), j = Math.min(road.n - 1, i + 1)
-    const span = road.dist[j] - road.dist[i]
+    const i = road.stationAt(d), j = road.wrap(i + 1)
+    // RoadModel drops a repeated finish station. Interpolate the final
+    // segment through to the *next* copy of the first model station.
+    const closing = j < i && this.edges.closed
+    const span = road.dist[j] + (closing ? road.totalM : 0) - road.dist[i]
     const f = span > 0 ? Math.min(1, Math.max(0, (d - road.dist[i]) / span)) : 0
-    return this.onModel(this.uAt[i] + (this.uAt[j] - this.uAt[i]) * f, out)
+    return this.onModel(this.uAt[i] + (this.uAt[j] + (closing ? this.L : 0) - this.uAt[i]) * f, out)
   }
 
   /**
@@ -165,29 +166,22 @@ export class TrackFrame {
    */
   place(dist: number, share: number, out: [number, number] = [0, 0], widthM?: number): [number, number] {
     const p = this.at(dist, SCRATCH)
-    const o = (0.5 - share) * (widthM ?? 2 * p.half)
+    const o = laneOffset(p, share, widthM)
     out[0] = p.x + p.ax * o; out[1] = p.z + p.az * o
     return out
   }
 
-  /** Where Garmin's frame puts a local point (a GPS position): its distance along Garmin's line and share across the road. */
-  garminOf(x: number, z: number, hintDist = NaN): { dist: number; share: number } {
+  /** Distance along Garmin's line for a GPS marker that has no recorded distance. */
+  distanceOf(x: number, z: number): number {
     const road = this.road
-    const start = Number.isFinite(hintDist) ? road.stationAt(hintDist) : this.hint >= 0 ? this.hint : 0
-    const s = road.nearestFrom(x, z, start, 40)
-    this.hint = s
+    // Independent markers can be out of order. A hint from the previous
+    // one can select the wrong part of a hairpin or truncate a long gap.
+    const s = road.nearest(x, z)
+    if (s < 0) return NaN
     const sp = road.surface(x, z, s)
     const j = road.wrap(sp.s + 1)
-    let dist = road.dist[sp.s] + (road.dist[j] - road.dist[sp.s]) * sp.t
-    if (j < sp.s) dist = road.dist[sp.s] + sp.t * Math.max(0, road.totalM - road.dist[sp.s])
-    const left = road.left[s], right = road.right[s]
-    return { dist, share: (left - sp.o) / Math.max(1, left + right) }
-  }
-
-  /** A local point (a GPS position) moved onto the model the way the laps are; [x, z]. */
-  mapLocal(x: number, z: number, out: [number, number] = [0, 0], widthM?: number): [number, number] {
-    const g = this.garminOf(x, z)
-    return this.place(g.dist, g.share, out, widthM)
+    const end = j < sp.s ? road.totalM : road.dist[j]
+    return road.dist[sp.s] + sp.t * (end - road.dist[sp.s])
   }
 
   // The nearest point of the model's centre to (x, z), around station k: its arc length and distance.
@@ -251,14 +245,26 @@ function fillGaps(raw: Float64Array, dist: Float64Array): Float64Array {
   return out
 }
 
-// A running mean over `h` either way (shorter at the ends).
-function smoothRun(values: Float64Array, h: number): Float64Array {
-  const n = values.length, out = new Float64Array(n)
-  let sum = 0, count = 0, a = 0, b = -1
+// Smooth the difference between the two distance scales. Averaging absolute
+// distances with a truncated window pulls each end in by ~4 m, skipping
+// ~8 m at the line. On a circuit the difference repeats every lap, even
+// when the two laps have different lengths or the finish point is repeated.
+function smoothTies(u: Float64Array, dist: Float64Array, totalM: number, modelM: number): Float64Array {
+  const closed = modelM > 0 && totalM > 0
+  const n = closed && u.length > 1 && dist[u.length - 1] >= totalM ? u.length - 1 : u.length
+  const scale = closed ? modelM / totalM : 1
+  const out = new Float64Array(u.length)
+  const h = Math.min(TIE_SMOOTH, n - 1)
   for (let i = 0; i < n; i++) {
-    while (b < Math.min(n - 1, i + h)) { b++; sum += values[b]; count++ }
-    while (a < i - h) { sum -= values[a]; count--; a++ }
-    out[i] = sum / count
+    let sum = 0, count = 0
+    for (let k = i - h; k <= i + h; k++) {
+      if (!closed && (k < 0 || k >= n)) continue
+      const j = (k + n) % n
+      sum += u[j] - dist[j] * scale
+      count++
+    }
+    out[i] = dist[i] * scale + sum / count
   }
+  if (n < u.length) out[n] = out[0] + modelM
   return out
 }

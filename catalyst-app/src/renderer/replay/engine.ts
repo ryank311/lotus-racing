@@ -6,7 +6,7 @@
 import * as THREE from 'three'
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { CarModelFit, CarPreset } from '../../shared/replay'
-import { LapPath, type LapPose } from './lapPath'
+import { gpsMount, LapPath, toCarCentre, type LapPose } from './lapPath'
 import type { RoadModel } from './road'
 import { applyFit, blobShadow, buildPlaceholder, disposeGeometry, disposeObject, fittedModel, ghostCopy, ghostMaterial, nameTag, tintCar } from './car'
 import { CarMotion, type GroundAt } from './motion'
@@ -28,6 +28,7 @@ import { removeFrontHalves, splitDoubleSided, transparentSort } from './twoSided
 import { FlyCamera } from './flyCamera'
 import { TrackDebug, type TrackDebugOptions, type TrackProbe } from './trackDebug'
 import { TrackFrame, type FrameStats } from './trackFrame'
+import { placeLap } from './lanePlacement'
 
 /** 'both' keeps your car and the compared car in frame (chase when there is none). */
 export type ReplayView = 'driver' | 'garmin' | 'chase' | 'both' | 'orbit' | 'fly'
@@ -81,11 +82,9 @@ export interface ReplayWorld {
   dispose: () => void
 }
 
-/** How the lap and the ghost line up with the road (null without one), and whether the shift is on. */
 /**
  * What a lane position's share is measured across: the model's road at each
- * point, the model's road width averaged, or Garmin's track width (one
- * number for the course, as Garmin may reckon the share).
+ * point, the model's average width, or Garmin's fixed course width.
  */
 export type LaneWidth = 'model' | 'average' | 'garmin'
 
@@ -250,9 +249,9 @@ export class ReplayEngine {
   private showRacingLine = true
   private showGhostLine = true
   private alignToTrack = true
-  /** Laps placed by Garmin's distance and lane position on the track model, not their GPS. */
+  /** Correct the aligned GPS path using Garmin's lane position on the model. */
   private lanePlacement = false
-  private laneWidth: LaneWidth = 'model'
+  private laneWidth: LaneWidth = 'garmin'
   private frameCache: { edges: TrackEdges; road: ReplayWorld['road']; frame: TrackFrame } | null = null
   // Each lap's fit to a world's road, computed once (a lap belongs to one world's frame).
   private roadFits = new WeakMap<LapPath, { edges: TrackEdges; fit: RoadFit }>()
@@ -630,13 +629,6 @@ export class ReplayEngine {
     this.invalidate()
   }
 
-  /**
-   * Line the laps' GPS up with the road (on, the default) or show it as
-   * recorded. Each lap (and the ghost) is shifted as a whole by its own fit
-   * (align.ts fitToRoad); the car, its line and the ghost's all read the
-   * shifted positions. Costs a fit per lap, once, and a rebuild of the lines.
-   */
-  /** Place the laps by Garmin's lane position on the track model (trackFrame.ts) instead of their GPS. */
   /** What lane positions are measured across (LaneWidth). */
   setLaneWidth(width: LaneWidth) {
     if (width === this.laneWidth) return
@@ -654,6 +646,7 @@ export class ReplayEngine {
     return this.laneWidth === 'average' ? frame.stats.meanWidthM : this.world!.road.widthM
   }
 
+  /** Use Garmin's lane position to correct local GPS drift on the model. */
   setLanePlacement(on: boolean) {
     if (on === this.lanePlacement) return
     this.lanePlacement = on
@@ -663,6 +656,7 @@ export class ReplayEngine {
     this.invalidate()
   }
 
+  /** Line the GPS up with the road when not using Garmin lane placement. */
   setAlign(on: boolean) {
     if (on === this.alignToTrack) return
     this.alignToTrack = on
@@ -735,24 +729,14 @@ export class ReplayEngine {
   private applyAlignment() {
     let changed = false
     const frame = this.lanePlacement ? this.laneFrame() : null
-    if (this.world && (this.world.laneFrame ?? null) !== frame) { this.world.laneFrame = frame; changed = true }
     const widthM = this.laneWidthM(frame) ?? undefined
     for (const lap of [this.lap, this.ghost]) {
       if (!lap) continue
-      const fit = this.alignToTrack ? this.roadFit(lap) : null
-      if (lap.setOffset(fit?.applied ? fit.dx : 0, fit?.applied ? fit.dz : 0)) changed = true
-      // By Garmin's lane position: on the model wherever Garmin read the lane, its GPS's share across the road elsewhere.
-      if (frame && lap.lateral) {
-        const xs = new Float64Array(lap.n), zs = new Float64Array(lap.n), out: [number, number] = [0, 0]
-        for (let i = 0; i < lap.n; i++) {
-          const share = Number.isFinite(lap.lateral[i]) ? lap.lateral[i] : frame.garminOf(lap.gpsX[i], lap.gpsZ[i], lap.d[i]).share
-          frame.place(lap.d[i], share, out, widthM)
-          xs[i] = out[0]; zs[i] = out[1]
-        }
-        lap.place(xs, zs, (x, z, to) => frame.mapLocal(x, z, to, widthM))
-        changed = true
-      } else if (lap.place(null, null)) changed = true
+      const fit = this.alignToTrack || frame ? this.roadFit(lap) : null
+      if (placeLap(lap, fit, this.alignToTrack, frame, widthM)) changed = true
     }
+    const coachFrame = this.lap?.placed ? frame : null
+    if (this.world && (this.world.laneFrame ?? null) !== coachFrame) { this.world.laneFrame = coachFrame; changed = true }
     if (changed && this.alignListeners.size) {
       const alignment = this.alignment()
       for (const listener of this.alignListeners) listener(alignment)
@@ -1000,7 +984,7 @@ export class ReplayEngine {
     // A jump moves the chase camera with the car instead of flying it there.
     if (Math.abs((this.lap?.distAt(this.timeMs) ?? 0) - before) > 25) this.chaseReady = this.mount.ready = false
     // Publish the new position now, not the last frame's.
-    if (this.lap) this.lap.pose(this.timeMs, this.car.pose)
+    if (this.lap) toCarCentre(this.lap.pose(this.timeMs, this.car.pose), this.car)
     this.poseGhost()
     this.invalidate()
     this.publish()
@@ -1038,7 +1022,7 @@ export class ReplayEngine {
   ghostSideBySide(): boolean {
     if (!this.lap || !this.ghost) return false
     // Each car's GPS sits this far ahead of its centre.
-    const ahead = (rig: CarRig) => (rig.fit?.gpsM ?? rig.preset?.fit.gpsM)?.[2] ?? 0
+    const ahead = (rig: CarRig) => gpsMount(rig)?.[2] ?? 0
     const offset = sideBySideOffset(this.lap, this.ghost, this.timeMs, ahead(this.ghostCar) - ahead(this.car))
     if (offset == null) return false
     this.setGhostOffset(offset)
@@ -1050,7 +1034,7 @@ export class ReplayEngine {
   // The compared car's pose for the published state between frames.
   private poseGhost() {
     const t = this.ghostTime()
-    if (this.ghost && t <= this.ghost.durationMs) this.ghost.pose(Math.max(0, t), this.ghostCar.pose)
+    if (this.ghost && t <= this.ghost.durationMs) toCarCentre(this.ghost.pose(Math.max(0, t), this.ghostCar.pose), this.ghostCar)
   }
 
   setView(view: ReplayView) {
@@ -1146,7 +1130,7 @@ export class ReplayEngine {
     this.placeCars()
     if (this.easeLook(dt)) this.invalidate(1)
     this.placeCamera(dt)
-    this.trackDebug.sync(this.world, this.lap, this.ghost, (this.car.preset?.widthM ?? 1.8) / 2)
+    this.trackDebug.sync(this.world, this.lap, this.ghost, this.car, this.ghostCar)
     // Through the Garmin lens the scene is drawn with its own, wider camera (lens.ts).
     const lens = this.view === 'garmin' ? this.ensureLens() : null
     lens?.configure(this.camera, this.camera.aspect, { horizontalFovDeg: this.dashcam().fovDeg, barrel: GARMIN_BARREL })
@@ -1253,7 +1237,8 @@ export class ReplayEngine {
   /** Pose a car on the road: height from the surface, pitch and roll from its slope. */
   private placeRig(rig: CarRig, lap: LapPath, timeMs: number) {
     const road = this.world!.road
-    const pose = this.toCarCentre(lap.pose(timeMs, rig.pose), rig)
+    // The device follows the racing line. Its mount determines where the car sits around it.
+    const pose = toCarCentre(lap.pose(timeMs, rig.pose), rig)
     const preset = rig.preset
     const halfBase = (preset?.wheelbaseM ?? 2.4) / 2, halfTrack = ((preset?.widthM ?? 1.8) - 0.25) / 2
     const s = rig.hint = road.nearestFrom(pose.x, pose.z, road.stationAt(pose.dist), 12)
@@ -1269,26 +1254,9 @@ export class ReplayEngine {
   /** A car's height on the ground at a lap time, as placeRig rests it (for its springs). */
   private restingHeight(rig: CarRig, lap: LapPath, timeMs: number): number {
     const road = this.world!.road
-    const pose = this.toCarCentre(lap.pose(timeMs, this.restPose), rig)
+    const pose = toCarCentre(lap.pose(timeMs, this.restPose), rig)
     const halfBase = (rig.preset?.wheelbaseM ?? 2.4) / 2, halfTrack = ((rig.preset?.widthM ?? 1.8) - 0.25) / 2
     return this.restOn(pose, road.nearestFrom(pose.x, pose.z, road.stationAt(pose.dist), 12), halfBase, halfTrack, this.restQuat)
-  }
-
-  /**
-   * A lap pose is where the data collector's GPS went; move it to the car's
-   * centre, so that point of the car rides on the line (a unit on the
-   * passenger's dash draws the car off-centre from it, as it was). The
-   * racing and ghost lines stay on the GPS track.
-   */
-  private toCarCentre(pose: LapPose, rig: CarRig): LapPose {
-    const gps = rig.fit?.gpsM ?? rig.preset?.fit.gpsM
-    if (gps) {
-      const left = gps[0], forward = gps[2]
-      // The car's left is (fz, −fx) in x/z.
-      pose.x -= pose.fx * forward + pose.fz * left
-      pose.z -= pose.fz * forward - pose.fx * left
-    }
-    return pose
   }
 
   /** The ground under a point near station `s`: the track model's, else the road's. */

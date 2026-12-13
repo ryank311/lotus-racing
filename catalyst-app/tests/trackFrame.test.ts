@@ -12,13 +12,13 @@ const frame = makeFrame(area)
 
 // A loop of radius R (local metres, counter-clockwise seen from above = driving
 // with the centre on the left), as Garmin's line: ~1 m stations.
-function garminLoop(R: number): RoadModel {
+function garminLoop(R: number, finishMissM = 0): RoadModel {
   const n = Math.round(2 * Math.PI * R)
   const dist: number[] = [], lat: number[] = [], lon: number[] = []
   for (let i = 0; i <= n; i++) {
     const a = (i / n) * 2 * Math.PI
     // x east, z south: going round with the centre to the left.
-    const x = R * Math.cos(a), z = -R * Math.sin(a)
+    const x = R * Math.cos(a) + (i === n ? finishMissM : 0), z = -R * Math.sin(a)
     dist.push((i / n) * 2 * Math.PI * R); lat.push(latAt(frame, z)); lon.push(lonAt(frame, x))
   }
   const track = { line: { dist, lat, lon }, totalDistM: 2 * Math.PI * R, widthM: 10 } as unknown as ReplayTrack
@@ -65,15 +65,32 @@ test('distances along Garmin\'s line map in order round the model, wrapping at t
   for (let d = 0; d < road.totalM; d += 25) {
     const [x, z] = f.place(d, 0.5)
     // Angle round the loop grows with distance (the same way round as Garmin's line).
-    let a = Math.atan2(-z, x)
-    if (a < 0) a += 2 * Math.PI
-    if (d > 0 && d < road.totalM - 30) assert.ok(a > last - 1e-6, `${d} m`)
+    // At the start, a sub-millimetre negative angle is near zero, not a lap ahead.
+    const angle = Math.atan2(-z, x)
+    const a = angle + 2 * Math.PI * Math.round((d / 200 - angle) / (2 * Math.PI))
+    if (d > 0) assert.ok(a > last - 1e-6, `${d} m`)
     last = a
     assert.ok(Math.abs(a - d / 200) < 0.02, `${d} m: ${a} vs ${d / 200}`)
   }
   // A second lap's distances land where the first lap's do.
   const [x1, z1] = f.place(150, 0.5), [x2, z2] = f.place(150 + road.totalM, 0.5)
   assert.ok(Math.hypot(x1 - x2, z1 - z2) < 0.01)
+})
+
+test('the last fractional metre crosses the start line continuously, with or without a repeated finish station', () => {
+  for (const miss of [0, 0.6]) {
+    const road = garminLoop(200, miss)
+    const f = new TrackFrame(road, modelLoop(202, 5))
+    assert.equal(road.dist[road.n - 1] === road.totalM, miss > 0)
+    let last = f.at(road.totalM - 2)
+    for (let i = -7; i <= 8; i++) {
+      const next = f.at(i / 4)
+      const length = Math.hypot(next.x - last.x, next.z - last.z)
+      assert.ok(Math.abs(length - 0.2525) < 0.025, `step at ${i / 4} m was ${length} m`)
+      assert.ok(next.z < last.z)
+      last = next
+    }
+  }
 })
 
 test('a model that does not follow Garmin\'s line is not used', () => {

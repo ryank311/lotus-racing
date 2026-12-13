@@ -70,7 +70,7 @@ function describe(flag: TrackFlag, corners: ReplayCorner[]): string {
   }
   if (p.garminFromModelM != null) parts.push(`Garmin line ${side(p.garminFromModelM)} of the model's centre`)
   parts.push(`car ${side(p.garminOffsetM)} of Garmin's line`)
-  parts.push(`lap shift ${Math.hypot(p.shift.dx, p.shift.dz).toFixed(1)} m (${fmt(p.shift.dx, 1)} E, ${fmt(-p.shift.dz, 1)} N)`)
+  parts.push(`GPS correction here ${Math.hypot(p.shift.dx, p.shift.dz).toFixed(1)} m (${fmt(p.shift.dx, 1)} E, ${fmt(-p.shift.dz, 1)} N)`)
   return parts.join('; ')
 }
 
@@ -158,7 +158,7 @@ export function TrackDebugReadout({ engine, active, fly }: { engine: ReplayEngin
         ? <> · model road {probe.model.widthM.toFixed(1)} m · car {fmt(probe.model.offsetM)} m from its centre · side <span className={carEdgeClass(probe.model.carEdgeM)}>{probe.model.carEdgeM > 0 ? `${probe.model.carEdgeM.toFixed(2)} m over` : `${(-probe.model.carEdgeM).toFixed(2)} m in`}</span></>
         : <> · no track model edges here</>}
       {probe.garminFromModelM != null && <> · Garmin line {fmt(probe.garminFromModelM)} m</>}
-      <> · shift {Math.hypot(probe.shift.dx, probe.shift.dz).toFixed(1)} m</>
+      <> · GPS correction {Math.hypot(probe.shift.dx, probe.shift.dz).toFixed(1)} m</>
     </div>}
     {fly && <div className="replay-debug-keys">Fly: W A S D move · E / Q up and down · Shift faster, Alt slower · wheel sets the speed · click the view to look (Esc frees the mouse) · N leaves</div>}
   </div>

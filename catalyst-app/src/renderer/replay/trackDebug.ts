@@ -8,7 +8,7 @@
 //   cross-section every CROSS_EVERY_M.
 // - Garmin line: the mean line from Garmin (lap distances run along it).
 // - GPS: each lap's positions as recorded (smoothed, before any shift).
-// - Car path: where the car is drawn (the GPS plus the lap's one shift),
+// - Car path: the rendered car's centre, including its device mount,
 //   coloured by how far the car's side is from the model's road edge:
 //   green well inside, amber within half a metre, red over the edge,
 //   magenta more than a car's width off.
@@ -19,7 +19,7 @@
 
 import * as THREE from 'three'
 import type { Across, TrackEdges } from './align'
-import type { LapPath } from './lapPath'
+import { gpsMount, toCarCentre, type LapPath, type PathCar } from './lapPath'
 import type { RoadModel } from './road'
 
 export interface TrackDebugOptions {
@@ -41,12 +41,18 @@ export interface TrackProbe {
   garminOffsetM: number
   /** Garmin's line from the model's road centre at this point; null without model edges. */
   garminFromModelM: number | null
-  /** The lap's shift (align to track), metres east and south. */
+  /** Shift from GPS here, including local correction, metres east and south. */
   shift: { dx: number; dz: number }
 }
 
 const LIFT = 0.35
 const CROSS_EVERY_M = 20
+
+function pathKey(path: LapPath | null, car: PathCar): string {
+  if (!path) return '-'
+  return [path.lap.sessionGuid, path.lap.lap, path.offsetX, path.offsetZ, path.placementRevision, car.preset?.widthM, gpsMount(car)].join(':')
+}
+
 const COLORS = {
   edge: 0xffd400, centre: 0xb39400, cross: 0xffd400, garmin: 0x22d3ee,
   gps: 0xff5a5a, ghostGps: 0xff9ab0, inside: 0x34d399, near: 0xfbbf24, over: 0xef4444, far: 0xd946ef,
@@ -86,16 +92,11 @@ export class TrackDebug {
     this.key = ''
   }
 
-  /**
-   * Rebuilds the lines when anything they show changed: cheap to call every
-   * frame. `carHalfWidthM`: half the car's width, for the path's colours.
-   */
+  /** Rebuild the lines when placement, mount or geometry changes. Called every frame. */
   sync(world: { group: THREE.Object3D; road: RoadModel; trackEdges?: TrackEdges | null; surface?: (x: number, z: number, refY: number) => number } | null,
-    lap: LapPath | null, ghost: LapPath | null, carHalfWidthM: number): boolean {
+    lap: LapPath | null, ghost: LapPath | null, car: PathCar, ghostCar: PathCar): boolean {
     const o = this.options
-    const key = [world ? world.group.uuid : '-', lap ? `${lap.lap.sessionGuid}:${lap.lap.lap}:${lap.offsetX}:${lap.offsetZ}:${lap.placed}` : '-',
-      ghost ? `${ghost.lap.sessionGuid}:${ghost.lap.lap}:${ghost.offsetX}:${ghost.offsetZ}:${ghost.placed}` : '-',
-      carHalfWidthM, JSON.stringify(o), this.flags.join(',')].join('|')
+    const key = [world?.group.uuid, pathKey(lap, car), pathKey(ghost, ghostCar), JSON.stringify(o), this.flags.join(',')].join('|')
     if (key === this.key) return false
     this.key = key
     this.clear()
@@ -110,10 +111,10 @@ export class TrackDebug {
       if (ghost) this.addPolyline(ghost.gpsX, ghost.gpsZ, false, ground, lineMaterial(COLORS.ghostGps, 0.7), 'ghost-gps')
     }
     if (o.path) {
-      if (lap) this.addPath(lap, edges, ground, carHalfWidthM, 1)
-      if (ghost) this.addPath(ghost, edges, ground, carHalfWidthM, 0.55)
+      if (lap) this.addPath(lap, edges, ground, car, 1)
+      if (ghost) this.addPath(ghost, edges, ground, ghostCar, 0.55)
     }
-    if (lap && this.flags.length && (o.edges || o.garmin || o.gps || o.path)) this.addFlags(lap, ground)
+    if (lap && this.flags.length && (o.edges || o.garmin || o.gps || o.path)) this.addFlags(lap, ground, car)
     return true
   }
 
@@ -135,7 +136,8 @@ export class TrackDebug {
         garminFromModelM = a.o
       }
     }
-    return { dist, model, garminOffsetM, garminFromModelM, shift: { dx: lap.offsetX, dz: lap.offsetZ } }
+    const [dx, dz] = lap.shiftAt(dist)
+    return { dist, model, garminOffsetM, garminFromModelM, shift: { dx, dz } }
   }
 
   dispose() {
@@ -189,12 +191,13 @@ export class TrackDebug {
     this.addLine(cross, lineMaterial(COLORS.cross, 0.45), 'model-cross', true)
   }
 
-  private addPath(lap: LapPath, edges: TrackEdges | null, ground: Ground, carHalf: number, opacity: number) {
+  private addPath(lap: LapPath, edges: TrackEdges | null, ground: Ground, car: PathCar, opacity: number) {
     const positions: number[] = [], colors: number[] = []
     const c = new THREE.Color(), a = this.across
+    const carHalf = (car.preset?.widthM ?? 1.8) / 2
     let hint = -1
     for (let i = 0; i < lap.n; i++) {
-      const x = lap.x[i], z = lap.z[i]
+      const { x, z } = toCarCentre({ x: lap.x[i], z: lap.z[i], fx: lap.fx[i], fz: lap.fz[i] }, car)
       positions.push(x, ground(x, z) + LIFT + 0.05, z)
       let hex = COLORS.inside
       if (edges) {
@@ -212,12 +215,12 @@ export class TrackDebug {
     this.addLine(positions, lineMaterial(null, opacity), 'car-path', false, colors)
   }
 
-  private addFlags(lap: LapPath, ground: Ground) {
+  private addFlags(lap: LapPath, ground: Ground, car: PathCar) {
     const posts: number[] = []
     for (const dist of this.flags) {
       const t = lap.timeAtDist(dist)
       if (t == null) continue
-      const pose = lap.pose(t)
+      const pose = toCarCentre(lap.pose(t), car)
       const y = ground(pose.x, pose.z)
       posts.push(pose.x, y, pose.z, pose.x, y + 8, pose.z)
     }

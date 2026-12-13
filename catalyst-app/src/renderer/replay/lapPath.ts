@@ -2,10 +2,9 @@
 // by lap time or by distance along the scene's mean line, and the car
 // channels (PDR or Catalyst video) by distance.
 
-import type { ReplayLap } from '../../shared/replay'
+import type { CarModelFit, CarPreset, ReplayLap } from '../../shared/replay'
 import type { CarTrace } from '../../shared/pdr'
 import { localX, localZ, type LocalFrame } from './geo'
-import { LANE_SMOOTH } from './trackFrame'
 
 export interface LapPose {
   x: number
@@ -21,6 +20,23 @@ export interface LapPose {
   accelY: number
   /** The path's curvature, 1/m: positive turning left (1 / the radius). */
   curvature: number
+}
+
+export interface PathCar { preset: CarPreset | null; fit: CarModelFit | null }
+
+export function gpsMount(car: PathCar) {
+  return car.fit?.gpsM ?? car.preset?.fit.gpsM
+}
+
+/** Move a device position to the centre of its car. The car's left is (fz, −fx). */
+export function toCarCentre<T extends Pick<LapPose, 'x' | 'z' | 'fx' | 'fz'>>(pose: T, car: PathCar): T {
+  const gpsM = gpsMount(car)
+  if (gpsM) {
+    const left = gpsM[0], forward = gpsM[2]
+    pose.x -= pose.fx * forward + pose.fz * left
+    pose.z -= pose.fz * forward - pose.fx * left
+  }
+  return pose
 }
 
 export type CarChannel = 'throttle' | 'brake' | 'rpm' | 'gear' | 'steering' | 'speed'
@@ -80,7 +96,7 @@ export class LapPath {
   readonly d: Float64Array
   /** Distance made non-decreasing, for time-at-distance lookups. */
   readonly dMono: Float64Array
-  /** Positions, local metres: the GPS's (lightly smoothed) plus the offset. */
+  /** Drawn positions in local metres, including any alignment and lane corrections. */
   readonly x: Float64Array
   readonly z: Float64Array
   /** The GPS's own positions, before any offset. */
@@ -89,12 +105,14 @@ export class LapPath {
   /** The shift applied to the GPS positions (setOffset), metres: aligning the lap with the road (align.ts). */
   offsetX = 0
   offsetZ = 0
-  /** Garmin's position across the road, smoothed: 0 the left edge … 1 the right; NaN where it has none (null: no channel). */
+  /** Garmin's share across the road, 0 left … 1 right, NaN where missing (null: no channel). */
   readonly lateral: Float64Array | null
-  /** Placed on a track model by Garmin's distance and lane position (place()), not by its GPS. */
+  /** Whether the lap has a varying lane correction on top of its GPS shift. */
   placed = false
-  // While placed: how a GPS position from this session moves onto the model (toLocal).
-  private mapper: ((x: number, z: number, out: [number, number]) => [number, number]) | null = null
+  /** A width change can redraw a placed path without changing its overall shift. */
+  placementRevision = 0
+  // For GPS markers without a recorded distance, while using lane placement.
+  private distanceOf: ((x: number, z: number) => number) | null = null
   readonly fx: Float64Array
   readonly fz: Float64Array
   readonly speed: Float64Array
@@ -137,8 +155,8 @@ export class LapPath {
     this.speed = filled(lap.speedMps)
     this.ax = filled(lap.accelX)
     this.ay = filled(lap.accelY)
-    // Garmin's lane position, lightly smoothed (it reads the lane from the camera).
-    this.lateral = lap.lateral?.some(v => v != null) ? smooth(lap.lateral.map(v => v ?? NaN), binomial(LANE_SMOOTH)) : null
+    // Smooth the correction in metres (lanePlacement.ts), keeping missing readings distinct here.
+    this.lateral = lap.lateral?.some(Number.isFinite) ? Float64Array.from(lap.lateral, v => v ?? NaN) : null
     let lo = Infinity, hi = 0
     for (const v of this.speed) { lo = Math.min(lo, v); hi = Math.max(hi, v) }
     this.minSpeed = Number.isFinite(lo) ? lo : 0
@@ -200,22 +218,18 @@ export class LapPath {
     this.curv.set(smooth(k, [1, 2, 3, 4, 5, 4, 3, 2, 1]))
   }
 
-  /**
-   * Places the lap at these positions (a track model's, from Garmin's
-   * distance and lane position: trackFrame.ts), with `mapper` moving any other
-   * GPS position from its session the same way; null goes back to the GPS
-   * plus the offset. Heading and curvature follow. True if it changed.
-   */
-  place(xs: Float64Array | null, zs: Float64Array | null, mapper: ((x: number, z: number, out: [number, number]) => [number, number]) | null = null): boolean {
+  /** Use the corrected path, or null to restore the GPS plus the lap's offset. Heading and curvature follow. */
+  place(xs: Float64Array | null, zs: Float64Array | null, distanceOf: LapPath['distanceOf'] = null): boolean {
     if (xs && zs) {
       this.x.set(xs); this.z.set(zs)
-      this.placed = true; this.mapper = mapper
+      this.placed = true; this.distanceOf = distanceOf
     } else {
       if (!this.placed) return false
-      this.placed = false; this.mapper = null
+      this.placed = false; this.distanceOf = null
       for (let i = 0; i < this.n; i++) { this.x[i] = this.gpsX[i] + this.offsetX; this.z[i] = this.gpsZ[i] + this.offsetZ }
     }
     this.derive()
+    this.placementRevision++
     return true
   }
 
@@ -232,17 +246,20 @@ export class LapPath {
     return true
   }
 
-  /**
-   * A GPS position from this lap's session (a lat/lon: a suggested line, a
-   * marker) in the replay's local metres with the lap's correction applied
-   * ("Align to track": the same shift as the lap's own positions), into
-   * `out` as [x, z]. Overlays drawn with the lap use this so they move with
-   * it; rebuild them when the shift changes (ReplayEngine.onAlignment).
-   */
-  toLocal(lat: number, lon: number, out: [number, number] = [0, 0]): [number, number] {
-    if (this.mapper) return this.mapper(localX(this.frame, lon), localZ(this.frame, lat), out)
-    out[0] = localX(this.frame, lon) + this.offsetX
-    out[1] = localZ(this.frame, lat) + this.offsetZ
+  /** Total shift from GPS at this station, including any local lane correction. */
+  shiftAt(dist: number, out: [number, number] = [0, 0]): [number, number] {
+    const local = this.placed && Number.isFinite(dist)
+    out[0] = local ? interp(this.dMono, this.x, dist) - interp(this.dMono, this.gpsX, dist) : this.offsetX
+    out[1] = local ? interp(this.dMono, this.z, dist) - interp(this.dMono, this.gpsZ, dist) : this.offsetZ
+    return out
+  }
+
+  /** Keep a suggested line or marker at its own offset from the driven line. Rebuild on ReplayEngine.onAlignment. */
+  toLocal(lat: number, lon: number, out: [number, number] = [0, 0], dist?: number): [number, number] {
+    const x = localX(this.frame, lon), z = localZ(this.frame, lat)
+    this.shiftAt(dist ?? this.distanceOf?.(x, z) ?? 0, out)
+    out[0] += x
+    out[1] += z
     return out
   }
 
@@ -351,11 +368,4 @@ export function smooth(values: ArrayLike<number>, kernel: number[]): Float64Arra
     out[i] = weight ? sum / weight : values[i]
   }
   return out
-}
-
-/** A binomial kernel reaching `h` either way. */
-function binomial(h: number): number[] {
-  let row = [1]
-  for (let i = 0; i < 2 * h; i++) row = [...row, 0].map((v, k) => v + (k ? row[k - 1] : 0))
-  return row
 }

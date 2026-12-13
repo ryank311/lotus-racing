@@ -8,8 +8,8 @@
 // road model, across to the road's drawn edges (a track model's own edges
 // when it has them) and down onto its surface, as the engine rests the car.
 // The suggested line is GPS (lat/lon) and goes through LapPath.toLocal, so it
-// takes the lap's "Align to track" shift; refreshLine() redraws it when the
-// shift changes (ReplayEngine.onAlignment).
+// takes the same correction as the driven line at each distance.
+// refreshLine() redraws it when placement changes (ReplayEngine.onAlignment).
 //
 // Cheap: six draw calls at most (zones, stripes, line, posts, boards,
 // notes), text from one canvas atlas, billboards sized in the vertex shader,
@@ -628,7 +628,7 @@ export class CoachingOverlay {
       if (n < 2) continue
       const color = new THREE.Color(source.id === 'coach' ? MARK_COLOR.coachLine : MARK_COLOR.line)
       const xz = new Float64Array(n * 2)
-      for (let i = 0; i < n; i++) { lap.toLocal(source.lat[i], source.lon[i], out); xz[2 * i] = out[0]; xz[2 * i + 1] = out[1] }
+      for (let i = 0; i < n; i++) { lap.toLocal(source.lat[i], source.lon[i], out, source.dist[i]); xz[2 * i] = out[0]; xz[2 * i + 1] = out[1] }
       let count = 0, previous = -Infinity
       for (let i = 0; i < n; i++) {
         const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1)

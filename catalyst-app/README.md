@@ -904,8 +904,8 @@ in the photo). One fit per lap (~25 ms), no cost per frame; the car, its
 line and the ghost's read the same shifted positions (`LapPath.setOffset`),
 and an overlay drawn from a session's lat/lon uses `LapPath.toLocal` and
 redraws on `ReplayEngine.onAlignment`. The panel says how far the lap moved
-and how much of it was off the road before and after; off shows the GPS as
-recorded. At VIR the off-road part of a lap drops from a median 263 m to
+and how much of it was off the road before and after. Turn both placement
+options off to see recorded GPS. At VIR the off-road part of a lap drops from a median 263 m to
 7 m, and the position across the road agrees better with Garmin's own
 camera-based `lateral_position` (median difference 1.65 m → 1.02 m).
 
@@ -914,30 +914,35 @@ altitude over flat ground, with a note. The first visit to a circuit waits
 for the server's terrain build ("Building VIR terrain from USGS elevation
 data…", about 2 minutes); later visits load in a second or two.
 
-**Place by Garmin's lane position on the track** (the "On the track" panel,
-off by default, remembered in the browser; `replay/trackFrame.ts`): the
-laps are placed on the track model from Garmin's own measurements instead of
-their GPS. Each sample has a distance along Garmin's mean line and a
-`lateral_position` (0 at the left edge, 1 at the right: where the device is,
-inside the car). Garmin's line is tied to the model's centre line station by
-station (each of its points projected onto the model's centre, smoothed and
-never running backwards), so a distance along Garmin's line becomes a
-distance along the model; the sample goes there, that share of the way
-across the model's road (lane positions lightly smoothed, ±4 m). **Across** picks what the
-share is measured across, from the model's centre: the model's road at each
-point, the model's average width (11.1 m at VIR Full), or Garmin's track
-width (one number per course, 10.64 m at VIR: Garmin may reckon the share
-against it). Against the GPS the three agree about equally (a median 1.3 m
-apart at VIR), so it is a matter of what matches the video. The car
-keeps the line it drove however the model's road differs from the real one
-in place or width; its sides can hang over an edge where the device is near
-it, as on the real track. The racing and ghost lines, the coaching marks
-and the suggested line go through the same mapping. Where the model's edges
-stray (a pit or service road joining makes the width jump for a few
-stations), those stations take the road either side's centre and width.
-Laps without lane positions (an older backend's) stay on their GPS. The
-panel says how far Garmin's line runs from the model's centre (VIR Full: a
-median 1.1 m, 90% within 3.1 m, at most 8.8 m).
+**Place by Garmin's lane position on the track** adds a local correction
+to **Align to track**. Enable it in **On the track** for any camera.
+It starts off and the browser remembers the selection. The **Garmin**
+camera (`view=garmin`) only changes the viewpoint.
+
+**Across** defaults to Garmin's fixed course width (10.64 m in the VIR
+data). The other choices are the model's average (11.1 m on VIR Full)
+and its width at each point. Replay interprets `lateral_position` as a
+share from left to right and uses `(0.5 − share) × width` metres left of
+the model's centre as the device's target. The fixed scale is an estimate
+based on the recorded width. Garmin's exact calculation is unconfirmed.
+
+`replay/trackFrame.ts` relates distances on Garmin's mean line to the
+model's centre line, bridges isolated edge spikes and smooths across the
+start/finish line. Even a fixed scale can move the target abruptly when
+one side widens. For driven laps, `replay/lanePlacement.ts` therefore keeps
+the recorded motion and smooths just the sideways correction in world
+coordinates. It uses up to three seconds on either side of each sample.
+Missing readings contribute no correction. Disagreements above 20% of
+the course width have progressively less influence, reaching zero at 40%.
+The path can still leave the road. With no lane channel or a poor match
+between the two tracks, the usual GPS setting applies.
+
+Garmin's optimal laps can join sections with different GPS offsets. Where
+available, recorded acceleration supplies the short-term motion between
+lane observations on these composite laps. Placement is computed separately
+for each lap and ghost. Lap timing and video sync stay unchanged. Racing
+lines follow the device, the car's mount offsets its body, and suggested
+lines take the same correction at the same distance.
 
 **Track debug** (panel under the view, `replay/TrackDebugPanel.tsx`,
 `trackDebug.ts`, `flyCamera.ts`), for finding where the track and the data
@@ -952,23 +957,23 @@ disagree:
   the track model's road edges (track.json `edges`, what Align to track and
   the coaching marks use), its centre and a cross-section every 20 m
   (yellow); Garmin's centre line (cyan); each lap's GPS as recorded, before
-  the shift (red, the compared lap's pink); the car's path as drawn (the GPS
-  plus the lap's one shift), coloured by the car's side against the model's
+  the shift (red, the compared lap's pink); the path of each car's centre
+  including the device mount, coloured by the car's side against the model's
   edge: green inside, amber within 0.5 m, red over, magenta a car's width
   off; and the track model as wireframe.
 - **Readout** on the view: metres along the lap, the model's road width
   there, the car's offset from its centre and how far its side is inside or
   over the edge, where Garmin's line sits across the model's road, and the
-  lap's shift.
+  total GPS correction at this point.
 - **Flags** (Flag this spot, or M): marks where the car is, as a post on the
   track and a line in the panel (click to go there), kept on the device per
   track. **Copy report** puts them in words (corner, offsets, widths, shift)
   for fixing the data.
 
-The car's position is the lap's GPS (lightly smoothed) moved by one 2D shift
-for the whole lap, not an offset from a centre line: an error that changes
-along the lap (the GPS's, or the model's georeferencing) shows as a stretch
-of red where the rest is green.
+For a placement check, pause at a visible road edge and compare the onboard
+footage with **Chase**. Switch lane placement on and off at the same time.
+The readout estimates body clearance using half the car's width. It cannot
+establish exact tyre contact or account for inaccuracies in the model's edges.
 
 **Weather and light** (panel under the view): the session's weather, with the
 start time and the sun's height and direction; **Weather: Auto | Sunny |
