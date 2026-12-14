@@ -1,5 +1,5 @@
 // The replay's coaching (coachOverlay.ts draws it in 3D): its data and settings,
-// the toggles in "On the track", the list of coaching points (each jumps the
+// the toggles in Replay settings, the list of coaching points (each jumps the
 // replay to a few seconds before it) and the callout over the view when the
 // car reaches one.
 
@@ -106,7 +106,7 @@ function useActivePoint(engine: ReplayEngine | null, points: ReturnType<typeof p
   return active
 }
 
-// ─── "On the track": the toggles ────────────────────────────────────────────
+// ─── Replay settings: the toggles ────────────────────────────────────────────
 
 export function CoachingToggles({ coaching }: { coaching: ReplayCoachingState }) {
   const { data, hasData, settings, update, pending, error } = coaching
@@ -114,20 +114,20 @@ export function CoachingToggles({ coaching }: { coaching: ReplayCoachingState })
   const placed = placedPoints(data)
   if (!hasData) {
     if (pending) return null
-    return <p className="muted small replay-coach-none">{error ? `Coaching unavailable: ${error}` : <>No coaching for this session yet. {data && <NavLink to={`/review/${segment(data.sessionGuid)}`}>Ask the coach in Session Review</NavLink>}</>}</p>
+    return <p className="muted small replay-coach-none">{error ? `Could not load coaching. ${error}` : data ? <NavLink to={`/review/${segment(data.sessionGuid)}`}>Get coaching in Session Review →</NavLink> : 'No coaching for this session yet.'}</p>
   }
   const layer = (key: keyof CoachingSettings, label: ReactNode, title?: string) =>
     <label className="replay-check" title={title}><input type="checkbox" checked={settings[key]} onChange={e => update({ [key]: e.target.checked })} />{label}</label>
   return <div className="replay-coach-toggles">
     <label className="replay-check" title="What the coach and your laps say about each corner, on the track">
-      <input type="checkbox" checked={settings.on} onChange={e => update({ on: e.target.checked })} />Coaching{placed.length ? ` · ${placed.length} ${placed.length === 1 ? 'corner' : 'corners'}` : ''}</label>
+      <input type="checkbox" role="switch" checked={settings.on} onChange={e => update({ on: e.target.checked })} />Coaching{placed.length ? ` · ${placed.length} ${placed.length === 1 ? 'corner' : 'corners'}` : ''}</label>
     {settings.on && <div className="replay-coach-layers">
       {placed.length > 0 && layer('labels', <><i className="replay-coach-key note" />Corner notes</>, 'A note over each coached corner')}
-      {placed.some(p => p.reference || p.targets.length) && layer('marks', <><i className="replay-swatch" style={{ background: MARK_COLOR.best }} /><i className="replay-swatch" style={{ background: MARK_COLOR.you }} />Brake, minimum and throttle points</>,
+      {placed.some(p => p.reference || p.targets.length) && layer('marks', <><i className="replay-swatch" style={{ background: MARK_COLOR.best }} /><i className="replay-swatch" style={{ background: MARK_COLOR.you }} />Braking, minimum speed and throttle</>,
         'Stripes and boards: where your best pass through the corner braked, reached its minimum speed and picked up the throttle (cyan, green), and where this lap braked (orange)')}
       {placed.length > 0 && layer('zones', <><i className="replay-swatch" style={{ background: TONE_COLOR.loss }} />Coached stretches</>, 'Each coached corner lit along the road’s edges, in its note’s colour')}
       {lines.length > 0 && layer('line', <>{lines.map(l => <i key={l.id} className="replay-swatch dashed" style={{ color: l.id === 'coach' ? MARK_COLOR.coachLine : MARK_COLOR.line }} />)}{lines.map((l, i) => (i ? l.label.toLowerCase() : l.label)).join(' and ')}</>, lines.map(l => l.detail).join(' '))}
-      {placed.length > 0 && layer('callouts', 'Callouts as you reach them', 'A card over the view as the car reaches each coached corner')}
+      {placed.length > 0 && layer('callouts', 'Live callouts', 'A card over the view as the car reaches each coached corner')}
     </div>}
   </div>
 }
@@ -187,7 +187,7 @@ export function CoachingPanel({ coaching, engine, lap, sessionGuid }: { coaching
   const general = data?.points.filter(p => p.atM == null) ?? []
   const review = `/review/${segment(sessionGuid)}`
   const hasCoach = data?.sources.some(s => s.source === 'coach')
-  // Nothing to list (or still loading): "On the track" says so.
+  // Nothing to list (or still loading): Replay settings shows the status.
   if (!hasData || !data) return null
   return <section className="replay-panel replay-coaching">
     <div className="replay-coaching-head">

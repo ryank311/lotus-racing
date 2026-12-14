@@ -3,7 +3,7 @@
 // against them, and spots flagged along the lap with a report to copy (to
 // say exactly where the track and the data disagree).
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { ReplayCorner } from '../../shared/replay'
 import type { ReplayEngine } from './engine'
 import { NO_TRACK_DEBUG, type TrackDebugOptions, type TrackProbe } from './trackDebug'
@@ -74,7 +74,8 @@ function describe(flag: TrackFlag, corners: ReplayCorner[]): string {
   return parts.join('; ')
 }
 
-export function TrackDebugPanel({ engine, debug, fly, onFly, corners, place, session, lapLabel }: {
+export function TrackDebugPanel({ engine, debug, fly, onFly, corners, place, session, lapLabel, children }: {
+  children: ReactNode
   engine: ReplayEngine
   debug: ReturnType<typeof useTrackDebug>
   fly: boolean
@@ -110,29 +111,40 @@ export function TrackDebugPanel({ engine, debug, fly, onFly, corners, place, ses
   const copy = async () => {
     try { await navigator.clipboard.writeText(report); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch { /* no clipboard */ }
   }
-  return <details className="replay-panel replay-debug" open={fly || debug.active || flags.length > 0 || undefined}>
-    <summary className="review-eyebrow">Track debug</summary>
-    <label className="replay-check"><input type="checkbox" checked={fly} onChange={e => { onFly(e.target.checked); e.currentTarget.blur() }} />Fly camera <kbd>N</kbd></label>
-    <label className="replay-check"><input type="checkbox" checked={options.edges} onChange={set('edges')} /><i className="replay-debug-swatch" style={{ background: '#ffd400' }} />Track model: road edges, centre and width every 20 m</label>
-    <label className="replay-check"><input type="checkbox" checked={options.garmin} onChange={set('garmin')} /><i className="replay-debug-swatch" style={{ background: '#22d3ee' }} />Garmin’s centre line</label>
-    <label className="replay-check"><input type="checkbox" checked={options.gps} onChange={set('gps')} /><i className="replay-debug-swatch" style={{ background: '#ff5a5a' }} />GPS as recorded (before the shift)</label>
-    <label className="replay-check"><input type="checkbox" checked={options.path} onChange={set('path')} /><i className="replay-debug-swatch path" />Car path, by the car’s side against the model’s edge</label>
-    {options.path && <p className="muted small replay-debug-legend">
-      <span className="inside">inside</span> · <span className="near">within 0.5 m</span> · <span className="over">over the edge</span> · <span className="far">a car’s width off</span>
-    </p>}
-    <label className="replay-check"><input type="checkbox" checked={options.wireframe} onChange={set('wireframe')} />Track model as wireframe</label>
-    <div className="replay-debug-actions">
-      <button type="button" className="btn ghost small" onClick={flag} title="Mark where your car is now (M)">Flag this spot <kbd>M</kbd></button>
-      {flags.length > 0 && <button type="button" className="btn ghost small" onClick={copy}>{copied ? 'Copied' : 'Copy report'}</button>}
-      {flags.length > 0 && <button type="button" className="btn ghost small" onClick={() => saveFlags([])}>Clear</button>}
+  return <details className="replay-debug">
+    <summary>
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+      Track debug
+      {(fly || debug.active) && <small>Active</small>}
+      {flags.length > 0 && <small>{flags.length} {flags.length === 1 ? 'flag' : 'flags'}</small>}
+    </summary>
+    <div className="replay-debug-body">
+      <div>{children}</div>
+      <div>
+        <h3>Track inspection</h3>
+        <label className="replay-check"><input type="checkbox" checked={fly} onChange={e => { onFly(e.target.checked); e.currentTarget.blur() }} />Fly camera <kbd>N</kbd></label>
+        <label className="replay-check"><input type="checkbox" checked={options.edges} onChange={set('edges')} /><i className="replay-debug-swatch" style={{ background: '#ffd400' }} />Road edges, centre and width every 20 m</label>
+        <label className="replay-check"><input type="checkbox" checked={options.garmin} onChange={set('garmin')} /><i className="replay-debug-swatch" style={{ background: '#22d3ee' }} />Garmin’s centre line</label>
+        <label className="replay-check"><input type="checkbox" checked={options.gps} onChange={set('gps')} /><i className="replay-debug-swatch" style={{ background: '#ff5a5a' }} />GPS as recorded (before the shift)</label>
+        <label className="replay-check"><input type="checkbox" checked={options.path} onChange={set('path')} /><i className="replay-debug-swatch path" />Car path relative to the road edge</label>
+        {options.path && <p className="small replay-debug-legend">
+          <span className="inside">inside</span> · <span className="near">within 0.5 m</span> · <span className="over">over the edge</span> · <span className="far">a car’s width off</span>
+        </p>}
+        <label className="replay-check"><input type="checkbox" checked={options.wireframe} onChange={set('wireframe')} />Track model as wireframe</label>
+        <div className="replay-debug-actions">
+          <button type="button" className="btn ghost small" onClick={flag} title="Mark where your car is now (M)">Flag this spot <kbd>M</kbd></button>
+          {flags.length > 0 && <button type="button" className="btn ghost small" onClick={copy}>{copied ? 'Copied' : 'Copy report'}</button>}
+          {flags.length > 0 && <button type="button" className="btn ghost small" onClick={() => saveFlags([])}>Clear</button>}
+        </div>
+        {flags.length > 0 && <ol className="replay-debug-flags">
+          {flags.map((f, i) => <li key={`${f.at}-${i}`}>
+            <button type="button" className="link" onClick={() => { const t = engine.lapTimeAt(f.dist); if (t != null) engine.seek(t) }} title="Go to this spot">{describe(f, corners)}</button>
+            <button type="button" className="replay-debug-remove" aria-label="Remove this spot" onClick={() => saveFlags(flags.filter(other => other !== f))}>×</button>
+          </li>)}
+        </ol>}
+        <p className="small">Flags are kept on this device for this track. Copy the report to send the exact spots.</p>
+      </div>
     </div>
-    {flags.length > 0 && <ol className="replay-debug-flags">
-      {flags.map((f, i) => <li key={`${f.at}-${i}`}>
-        <button type="button" className="link" onClick={() => { const t = engine.lapTimeAt(f.dist); if (t != null) engine.seek(t) }} title="Go to this spot">{describe(f, corners)}</button>
-        <button type="button" className="replay-debug-remove" aria-label="Remove this spot" onClick={() => saveFlags(flags.filter(other => other !== f))}>×</button>
-      </li>)}
-    </ol>}
-    <p className="muted small">Flags are kept on this device for this track. Copy the report to send the exact spots.</p>
   </details>
 }
 

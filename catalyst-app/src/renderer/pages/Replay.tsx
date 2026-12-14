@@ -13,9 +13,7 @@ import { startLabel } from '../components/reviewTimeline'
 import { SessionPicker } from '../components/SessionPicker'
 import { GhostPicker, type GhostCourse, type RivalChoice } from '../replay/GhostPicker'
 import { InlineLoadStatus } from '../components/Loading'
-import { SPEED_RAMP } from '../components/chartTheme'
-import { carModelFor, driverGhostParam, parseDriverGhostParam, presetFor, trackModelFor, type CarModel, type CarPreset, type ReplayDriverLap, type ReplayVehicle, type ReplayLap, type ReplayLapInfo, type ReplayLapRef, type ReplayScene, type TrackModel } from '../../shared/replay'
-import { speedFromMps, speedUnitLabel, tempFromC, tempUnitLabel, type UnitSystem } from '../../shared/units'
+import { carModelFor, driverGhostParam, parseDriverGhostParam, presetFor, trackModelFor, type CarModel, type ReplayDriverLap, type ReplayLap, type ReplayLapInfo, type ReplayLapRef, type ReplayScene, type TrackModel } from '../../shared/replay'
 import { ReplayEngine, type Alignment, type FrameState, type LaneWidth, type ReplayView } from '../replay/engine'
 import { formatOffset, scrubFraction } from '../replay/compare'
 import { LapPath } from '../replay/lapPath'
@@ -26,10 +24,10 @@ import { ReplayLoader, type LoaderStep } from '../replay/ReplayLoader'
 import { parseGlb } from '../replay/car'
 import { shortTrackName } from '../replay/geo'
 import { REPLAY_DEBUG } from '../replay/debug'
-import { replayProfile } from '../replay/budget'
+import { GRAPHICS_CHOICES, ReplaySettings, type GraphicsChoice } from '../replay/ReplaySettings'
 import { ReplayHud, clock, frameWriter, labelClock, useFrameValue, type FrameSource } from '../replay/Hud'
-import { CoachingCallout, CoachingPanel, CoachingToggles, useReplayCoaching } from '../replay/ReplayCoaching'
-import { WEATHER_CHOICES, lookFor, type Look, type WeatherChoice } from '../replay/weather'
+import { CoachingCallout, CoachingPanel, useReplayCoaching } from '../replay/ReplayCoaching'
+import { WEATHER_CHOICES, lookFor, type WeatherChoice } from '../replay/weather'
 import { TrackDebugPanel, TrackDebugReadout, useTrackDebug } from '../replay/TrackDebugPanel'
 import { isTextEntry } from '../replay/flyCamera'
 import '../replay/replay.css'
@@ -332,12 +330,15 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
   useEffect(() => { engine?.setLap(lapPath); engine?.seek(0) }, [engine, lapPath])
   useEffect(() => { engine?.setGhost(ghostPath) }, [engine, ghostPath])
   useEffect(() => { engine?.setView(debugOrbit ? 'orbit' : fly ? 'fly' : view) }, [engine, view, debugOrbit, fly])
-  const [lines, setLines] = useState({ racing: true, ghost: true })
+  const [lines, setLines] = useState(() => ({
+    racing: readStored(RACING_LINE_KEY, TOGGLE_CHOICES, 'on') === 'on',
+    ghost: readStored(GHOST_LINE_KEY, TOGGLE_CHOICES, 'on') === 'on',
+  }))
   useEffect(() => { engine?.setLines(lines.racing, lines.ghost) }, [engine, lines])
   // The laps' GPS lined up with the road (align.ts), or as recorded; after setLap/setGhost above.
-  const [align, setAlign] = useState(() => readStored(ALIGN_KEY, ALIGN_CHOICES, 'on') === 'on')
+  const [align, setAlign] = useState(() => readStored(ALIGN_KEY, TOGGLE_CHOICES, 'on') === 'on')
   // Garmin's lane position can also correct local drift along that GPS path.
-  const [lane, setLane] = useState(() => readStored(LANE_KEY, ALIGN_CHOICES, 'off') === 'on')
+  const [lane, setLane] = useState(() => readStored(LANE_KEY, TOGGLE_CHOICES, 'off') === 'on')
   const [laneWidth, setLaneWidth] = useState<LaneWidth>(() => readStored(LANE_WIDTH_KEY, LANE_WIDTHS, 'garmin'))
   const [alignment, setAlignment] = useState<Alignment | null>(null)
   useEffect(() => {
@@ -470,6 +471,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
       // N even from a checkbox just clicked (the track debug's own boxes).
       if (event.key === 'n' || event.key === 'N') { setFly(on => !on); return }
       if (target?.closest('input, select, textarea, [contenteditable="true"]')) return
+      if (event.key === ' ' && target?.closest('summary, .replay-panels button')) return
       if (event.key === ' ') { event.preventDefault(); engine.toggle() }
       else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault()
@@ -544,6 +546,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
     label: [shortTrackName(scene.track.trackName), scene.track.configName].filter(Boolean).join(' · '),
   } : null
   const units = scene?.units ?? 'imperial'
+  const garage = scene?.vehicle.guid ? `/garage/${segment(scene.vehicle.guid)}` : routeUrl('/garage', { vehicle: scene?.vehicle.key ?? null })
 
   return <div className="page-body replay-page">
     <header className="replay-header">
@@ -586,64 +589,60 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
     </div>
 
     <div className="replay-panels">
+      {carReady && modelStatus && <p className="replay-model-notice" role="status">{modelStatus} <NavLink to={garage}>Open Garage</NavLink></p>}
+      {rivalReady && rivalStatus && <p className="replay-model-notice" role="status">{rivalStatus}</p>}
+      {scene && look && engine && <ReplaySettings engine={engine} scene={scene} lap={lapPath} view={view}
+        lines={lines} onLines={next => {
+          setLines(next)
+          store(RACING_LINE_KEY, next.racing ? 'on' : 'off')
+          store(GHOST_LINE_KEY, next.ghost ? 'on' : 'off')
+        }}
+        compared={ghostPath ? { label: ghostLabel ?? comparedName, rival: !!rivalRef, marked, onMark: setMarked } : null}
+        coaching={coaching} look={look}
+        weather={weather} onWeather={value => { setWeather(value); store(WEATHER_KEY, value) }}
+        graphics={graphics} onGraphics={value => { setGraphics(value); store(GRAPHICS_KEY, value) }} />}
       {lapPath && id && <CoachingPanel coaching={coaching} engine={engine} lap={lapPath} sessionGuid={id} />}
-      {lapPath && <section className="replay-panel replay-lines">
-        <span className="review-eyebrow">On the track</span>
-        <label className="replay-check"><input type="checkbox" checked={lines.racing} onChange={e => setLines(l => ({ ...l, racing: e.target.checked }))} />Racing line, by speed</label>
-        <div className="replay-legend" aria-hidden={!lines.racing}>
-          <div className="replay-legend-bar">{SPEED_RAMP.map(([t, c]) => <i key={t} style={{ background: c }} />)}</div>
-          <div className="replay-legend-labels"><span>{Math.round(speedFromMps(lapPath.minSpeed, units))}</span><span>{Math.round(speedFromMps(lapPath.maxSpeed, units))} {speedUnitLabel(units)}</span></div>
-        </div>
-        {ghostPath && <label className="replay-check"><input type="checkbox" checked={lines.ghost} onChange={e => setLines(l => ({ ...l, ghost: e.target.checked }))} /><i className={`replay-swatch ${rivalRef ? 'rival' : 'ghost'}`} />{rivalRef ? `${ghostLabel}’s line` : `Ghost line · ${ghostLabel}`}</label>}
-        {rivalRef && ghostPath && <label className="replay-check" title="A tag over their car and a faint tint of their colour, to tell it from yours"><input type="checkbox" checked={marked} onChange={e => setMarked(e.target.checked)} />Tag {ghostLabel}’s car</label>}
+      {engine && lapPath && scene && <TrackDebugPanel engine={engine} debug={trackDebug} fly={fly} onFly={setFly} corners={scene.track.corners}
+        place={[shortTrackName(scene.track.trackName), scene.track.configName].filter(Boolean).join(' · ')} session={scene.sessionGuid} lapLabel={lapPath.lap.label}>
+        <h3>Car placement</h3>
         <label className="replay-check" title="Shift each lap as a whole to line up its GPS with the road. Garmin lane placement uses this alignment as its starting point. Turn both off to see recorded GPS.">
           <input type="checkbox" checked={align || (lane && !!alignment?.lane.lap)} disabled={lane && !!alignment?.lane.lap} onChange={e => { setAlign(e.target.checked); store(ALIGN_KEY, e.target.checked ? 'on' : 'off') }} />Align to track</label>
         <label className="replay-check" title="Use Garmin’s lane readings to correct sideways GPS drift. Optimal laps use recorded acceleration to bridge joins between laps. Works with every camera.">
-          <input type="checkbox" checked={lane} onChange={e => { setLane(e.target.checked); store(LANE_KEY, e.target.checked ? 'on' : 'off') }} />Place by Garmin’s lane position on the track</label>
+          <input type="checkbox" checked={lane} onChange={e => { setLane(e.target.checked); store(LANE_KEY, e.target.checked ? 'on' : 'off') }} />Use Garmin lane position</label>
         {lane && <label className="replay-lane-width" title="Use a fixed width to keep the same distance from the centre line when the road widens, or scale with the local road width.">
-          <span>Across</span>
+          <span>Lane width</span>
           <select value={laneWidth} onChange={e => { const v = e.target.value as LaneWidth; setLaneWidth(v); store(LANE_WIDTH_KEY, v) }}>
-            <option value="garmin">Garmin’s track width{scene?.track.widthM ? ` (${scene.track.widthM.toFixed(2)} m)` : ''}</option>
-            <option value="average">the model’s average width{alignment?.lane.stats ? ` (${alignment.lane.stats.meanWidthM.toFixed(1)} m)` : ''}</option>
-            <option value="model">the model’s road at each point</option>
+            <option value="garmin">Garmin’s track width{scene.track.widthM ? ` (${scene.track.widthM.toFixed(2)} m)` : ''}</option>
+            <option value="average">Average model width{alignment?.lane.stats ? ` (${alignment.lane.stats.meanWidthM.toFixed(1)} m)` : ''}</option>
+            <option value="model">Local road width</option>
           </select>
         </label>}
-        {alignment && (alignment.lap || alignment.lane.on) && <p className="muted small">{alignmentNote(alignment, ghostLabel, !!rivalRef, lapPath?.lap.lap === 'optimal')}</p>}
-        <CoachingToggles coaching={coaching} />
-        <p className="muted small replay-keys">Space plays and pauses · ← → step a second (⇧ five) · C cycles cameras · {view === 'trackside' ? 'Trackside follows the car automatically' : 'drag to look around · wheel or pinch to zoom in chase · double-click to reset'} · N flies the camera (track debug){ghostPath ? ` · [ ] move ${rivalRef ? `${ghostLabel}’s car` : 'the ghost'} alone a tenth (⇧ a second)` : ''}</p>
-        {world?.edges && <p className="muted small">Road edges: {world.edges.applied ? `from the aerial photo (${Math.round(world.edges.found * 100)}% of the lap; the tarmac centre sits ${Math.abs(world.edges.medianShiftM).toFixed(1)} m ${world.edges.medianShiftM >= 0 ? 'left' : 'right'} of Garmin’s line, typically)` : `±${((scene?.track.widthM ?? 10) / 2).toFixed(1)} m around Garmin’s line`}{world.trees ? ` · ${world.trees.toLocaleString()} trees from the photo` : ''}</p>}
-      </section>}
-      {engine && lapPath && scene && <TrackDebugPanel engine={engine} debug={trackDebug} fly={fly} onFly={setFly} corners={scene.track.corners}
-        place={[shortTrackName(scene.track.trackName), scene.track.configName].filter(Boolean).join(' · ')} session={scene.sessionGuid} lapLabel={lapPath.lap.label} />}
-      {scene && <CarPanel scene={scene} preset={preset} model={model} status={modelStatus}
-        inferredBrakes={!!lapPath && (!lapPath.hasChannel('brake') || (!!rivalRef && !!ghostPath && !ghostPath.hasChannel('brake')))}
-        rival={rivalRef && rivalVehicle ? { driver: ghostLabel!, vehicle: rivalVehicle, preset: rivalPreset, model: rivalModel, status: rivalStatus } : null} />}
-      {scene && look && engine && <ConditionsPanel engine={engine} scene={scene} look={look} units={units}
-        weather={weather} onWeather={value => { setWeather(value); store(WEATHER_KEY, value) }}
-        graphics={graphics} onGraphics={value => { setGraphics(value); store(GRAPHICS_KEY, value) }} />}
+        {alignment && (alignment.lap || alignment.lane.on) && <p className="small">{alignmentNote(alignment, ghostLabel, !!rivalRef, lapPath.lap.lap === 'optimal')}</p>}
+        {world?.edges && <p className="small">{world.edges.applied
+          ? `Aerial edges cover ${Math.round(world.edges.found * 100)}% of the lap. The tarmac centre sits ${Math.abs(world.edges.medianShiftM).toFixed(1)} m ${world.edges.medianShiftM >= 0 ? 'left' : 'right'} of Garmin’s line at the median.`
+          : `Estimated edges extend ${((scene.track.widthM ?? 10) / 2).toFixed(1)} m either side of Garmin’s line.`}
+          {!!world.trees && ` ${world.trees.toLocaleString()} trees placed.`}</p>}
+        <h3>Vehicle model</h3>
+        <p className="small"><NavLink to={garage}>{model && !modelStatus ? model.name : `Generic coupe (${preset.name} size)`} · Garage</NavLink></p>
+        {rivalRef && rivalVehicle && <p className="small">{ghostLabel} · {rivalModel && !rivalStatus ? rivalModel.name : `Generic coupe (${rivalPreset.name} size)`}
+          {rivalVehicle.key && <> · <NavLink to={routeUrl('/garage', { vehicle: rivalVehicle.key })}>Garage</NavLink></>}</p>}
+        <p className="small">Suspension movement is estimated from the lap, track surface and car preset.
+          {(!lapPath.hasChannel('brake') || (rivalRef && ghostPath && !ghostPath.hasChannel('brake'))) && ' Where pedal data is missing, brake lights indicate strong deceleration.'}</p>
+      </TrackDebugPanel>}
     </div>
   </div>
 }
 
-// The weather to show (the session's, or a look to check) and the graphics
-// level, remembered in this browser.
+// Replay preferences remembered in this browser.
+const RACING_LINE_KEY = 'catalyst:replay-racing-line'
+const GHOST_LINE_KEY = 'catalyst:replay-ghost-line'
 const WEATHER_KEY = 'catalyst:replay-weather'
 const ALIGN_KEY = 'catalyst:replay-align'
 const LANE_KEY = 'catalyst:replay-lane'
 const LANE_WIDTH_KEY = 'catalyst:replay-lane-width'
 const LANE_WIDTHS = ['garmin', 'average', 'model'] as const
-const ALIGN_CHOICES = ['on', 'off'] as const
+const TOGGLE_CHOICES = ['on', 'off'] as const
 const GRAPHICS_KEY = 'catalyst:replay-graphics'
-const GRAPHICS_CHOICES = ['auto', 'high', 'medium', 'low'] as const
-type GraphicsChoice = typeof GRAPHICS_CHOICES[number]
-const WEATHER_NAMES: Record<WeatherChoice, string> = { auto: 'Auto', sunny: 'Sunny', golden: 'Golden hour', overcast: 'Overcast', wet: 'Wet' }
-const GRAPHICS_NAMES: Record<GraphicsChoice, string> = { auto: 'Auto', high: 'High', medium: 'Medium', low: 'Low' }
-const GRAPHICS_TITLES: Record<GraphicsChoice, string> = {
-  auto: replayProfile().constrained ? `Low on this device (${replayProfile().reason}): it has the least memory to spare` : 'High, stepping down to Medium if the frame rate drops',
-  high: replayProfile().constrained ? 'Dense grass and sharp shadows' : 'Dense grass, sharp shadows, local reflections and camera effects',
-  medium: 'Lighter grass, softer shadows and sky reflections',
-  low: 'Textured grass, smaller shadows and a lighter Garmin lens for devices with limited memory',
-}
 
 function readStored<T extends string>(key: string, choices: readonly T[], fallback: T): T {
   try { const v = localStorage.getItem(key) as T | null; return v && choices.includes(v) ? v : fallback } catch { return fallback }
@@ -671,43 +670,6 @@ function alignmentNote({ on, lap, ghost, lane }: Alignment, ghostLabel: string |
   const ghostPart = ghost?.applied ? ` ${rival ? `${ghostLabel}’s lap` : `Ghost${ghostLabel ? ` (${ghostLabel})` : ''}`}: ${shift(ghost)}.` : ''
   if (!on) return `GPS as recorded: ${offRoad(lap.before.metres)} of the lap off the road (aligned, it moves ${shift(lap)}).`
   return `GPS shifted ${shift(lap)} onto the road: off it for ${offRoad(lap.before.metres)} of the lap as recorded, ${offRoad(lap.after.metres)} now.${ghostPart}`
-}
-
-const frameQuality = (state: FrameState) => state.quality
-
-const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
-const compass = (deg: number) => COMPASS[Math.round((((deg % 360) + 360) % 360) / 45) % 8]
-
-function ConditionsPanel({ engine, scene, look, units, weather, onWeather, graphics, onGraphics }: {
-  engine: ReplayEngine; scene: ReplayScene; look: Look; units: UnitSystem
-  weather: WeatherChoice; onWeather: (value: WeatherChoice) => void
-  graphics: GraphicsChoice; onGraphics: (value: GraphicsChoice) => void
-}) {
-  const c = scene.conditions
-  const session = [
-    c?.description || 'Weather not recorded',
-    c?.temperatureC != null ? `${Math.round(tempFromC(c.temperatureC, units))} ${tempUnitLabel(units)}` : null,
-    c?.humidityPct != null ? `${Math.round(c.humidityPct)}% humidity` : null,
-    c && c.surface !== 'unknown' ? `${c.surface} track` : null,
-  ].filter(Boolean).join(' · ')
-  const sun = `Sun ${Math.round(look.sun.elevationDeg)}° up in the ${compass(look.sun.azimuthDeg)}${weather !== 'golden' && c?.localStart ? ` at ${c.localStart.slice(11, 16)}` : ''}`
-  // The level Auto picked: re-rendered only when it changes, not every frame.
-  const level = useFrameValue<FrameState['quality'] | null>(engine, frameQuality, null)
-  return <section className="replay-panel replay-conditions">
-    <span className="review-eyebrow">Weather and light</span>
-    <div className="replay-view-switch" role="group" aria-label="Weather">
-      <span>Weather</span>
-      <div>{WEATHER_CHOICES.map(v => <button key={v} type="button" className={weather === v ? 'on' : ''} aria-pressed={weather === v} onClick={() => onWeather(v)}
-        title={v === 'auto' ? `As the session ran: ${session}` : undefined}>{WEATHER_NAMES[v]}</button>)}</div>
-    </div>
-    <p className="muted small">{weather === 'auto' ? session : `${look.label} preview · Recorded conditions were ${session}`}. {sun}.</p>
-    <div className="replay-view-switch" role="group" aria-label="Graphics">
-      <span>Graphics</span>
-      <div>{GRAPHICS_CHOICES.map(v => <button key={v} type="button" className={graphics === v ? 'on' : ''} aria-pressed={graphics === v} onClick={() => onGraphics(v)}
-        title={GRAPHICS_TITLES[v]}>{GRAPHICS_NAMES[v]}</button>)}</div>
-    </div>
-    {graphics === 'auto' && level && <p className="muted small">Now {GRAPHICS_NAMES[level].toLowerCase()}.</p>}
-  </section>
 }
 
 // What the overlays follow of the frames (each renders again only when its value changes).
@@ -1035,24 +997,4 @@ function ComparedClock({ engine, frames, car }: { engine: ReplayEngine; frames: 
       <button type="button" className={synced ? '' : 'on'} disabled={synced} onClick={() => engine.syncGhost()} title="Back on the normal timelines: both laps from their own starts">Sync</button>
     </div>
   </div>
-}
-
-// Which model the replay draws for this car: chosen and fitted in the Garage.
-// Another driver's car: the shared library's model for their vehicle (the Garage assigns one per car), with its preset.
-interface RivalCarInfo { driver: string; vehicle: ReplayVehicle; preset: CarPreset; model: CarModel | null; status: string }
-
-function CarPanel({ scene, preset, model, status, rival, inferredBrakes }: {
-  scene: ReplayScene; preset: CarPreset; model: CarModel | null; status: string; rival: RivalCarInfo | null; inferredBrakes: boolean
-}) {
-  const garage = scene.vehicle.guid ? `/garage/${segment(scene.vehicle.guid)}` : routeUrl('/garage', { vehicle: scene.vehicle.key })
-  return <section className="replay-panel replay-car">
-    <span className="review-eyebrow">Car</span>
-    <p className="muted small">3D model: {model ? model.name : `generic coupe (${preset.name} size)`} · <NavLink to={garage}>Change in Garage</NavLink></p>
-    {status && <p className="small" role="status">{status}</p>}
-    {rival && <p className="muted small"><i className="replay-swatch rival" /> {rival.driver}’s {[rival.vehicle.make, rival.vehicle.model].filter(Boolean).map(v => titleCase(v)).join(' ') || 'car'}: {rival.model ? rival.model.name : `generic coupe (${rival.preset.name} size)`}
-      {rival.vehicle.key && <> · <NavLink to={routeUrl('/garage', { vehicle: rival.vehicle.key })}>Model in Garage</NavLink></>}</p>}
-    {rival?.status && <p className="small" role="status">{rival.status}</p>}
-    <p className="muted small">Suspension movement is estimated from the lap, track surface and car preset.
-      {inferredBrakes && ' Where pedal data is missing, brake lights indicate strong deceleration.'}</p>
-  </section>
 }

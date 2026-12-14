@@ -648,6 +648,13 @@ seeks only past 1 s of drift, aiming ahead by how long its recent seeks took,
 and waits 1.5 s after a seek before another. It starts inside your tap on
 Play; where the browser still refuses (Low Power Mode, an autoplay setting)
 the video says "Tap the video to play it".
+
+**Replay settings** sits directly below the player. Use it to show the
+speed-coloured racing line, compare another lap's line, choose weather and
+graphics quality, and switch coaching overlays on or off. The browser
+remembers the line switches independently. **Controls** lists playback,
+camera and comparison shortcuts.
+
 **Racing another driver.** The Ghost picker has two lists: *My laps*, and
 *Another driver*: a driver on this server (with telemetry; not you), then
 their sessions on this course (the session library's rows, compact: date,
@@ -658,7 +665,7 @@ the shared library's model for their vehicle (as the Garage assigns it; the
 placeholder from their preset without one), with their preset's size,
 dynamics and data-collector position (`gpsM`), wheels rigged and the body on
 its own springs, drawn solid with a faint tint and a name tag in their colour
-(lavender, Analysis's second driver colour; **Tag … car** in "On the track"
+(lavender, Analysis's second driver colour; **Tag … car** in **Replay settings**
 turns both off). Where it overlaps your car (side by side on the same line)
 it turns see-through until clear, so both lines stay visible. Their line is
 drawn in that colour with its own Align to track fit; the timer shows the
@@ -746,9 +753,9 @@ note's colour, and the best-sector line (your quickest lap through each of
 Garmin's sectors; the coach's line in white when a report has one) runs
 dashed in pink beside the racing line, with the lap's "Align to track"
 shift. A callout shows each point as the car reaches it. The Coaching list
-under the view jumps the replay to 3 s before a corner; "On the track" has
-a Coaching toggle and one per layer (remembered in this browser). A session
-without coaching shows none of it and says so.
+below **Replay settings** jumps the replay to 3 s before a corner. The
+browser remembers the Coaching switch and the individual layers. If the
+session has no coaching, follow the link to Session Review to request it.
 
 The **Garmin camera** matches what the Catalyst's windscreen camera records,
 so the 3D view and the onboard video compare frame for frame: the camera sits
@@ -798,10 +805,10 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   car's preset, the passenger's dash). The lap's positions are where the
   Catalyst unit's GPS went, so the engine puts that point of the car on the
   line (`toCarCentre`): a unit on the passenger's dash draws the car beside
-  its line, as it was; the racing and ghost lines stay on the GPS track. The
-  page's Car panel only names
-  the model, with **Change in Garage** (`/garage/<vehicle>`); choosing and
-  fitting happen there. Tinted glass becomes clearer in the onboard views.
+  its line, as it was; the racing and ghost lines stay on the GPS track.
+  **Track debug** shows the vehicle model and links to the **Garage**
+  (`/garage/<vehicle>`) for selection and fitting. Tinted glass becomes
+  clearer in the onboard views.
 - `contact.ts` shades the road, kerbs and grass under each car. A tyre's
   shadow follows the upright and fades as the wheel leaves the ground.
   Blades of grass flatten beneath the contact patch.
@@ -865,6 +872,10 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   The grass draws its colour from the terrain, with clumps, short blades,
   dry tips and directional mowing stripes. See [material sources and
   renderer checks](docs/replay-materials.md).
+- `foliage.ts` treats the filtered transparency of wire fences as the fraction
+  of each pixel covered by the mesh. This keeps the view through a fence
+  continuous as its links become smaller than one pixel. The solid posts
+  and the cut-off used for shadows stay as authored.
 - `grass.ts`, `grassTiles.ts`: a dense field of grass blades around the
   camera on both generated and imported circuits, inspired by SimonDev's
   three.js grass and Ghost of Tsushima's grass. The ground around the camera is drawn from above
@@ -891,8 +902,9 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   the turf behind them is never shaded. Low keeps the ground texture
   and colour variation without drawing individual blades.
 
-**Align to track** (the "On the track" panel, on by default, remembered in
-this browser; `replay/align.ts`): the Catalyst's GNSS is uncorrected, and its
+**Align to track** is under **Track debug → Car placement**. It starts on
+and the browser remembers the choice (`replay/align.ts`).
+The Catalyst's GNSS is uncorrected, and its
 position carries an offset that holds through a lap and drifts slowly over a
 session. At VIR, over 394 laps of 60 Full Course sessions measured against
 the Assetto Corsa road, the offset is a median 2.2 m and up to 5.8 m (laps of
@@ -922,12 +934,12 @@ distant tree line. The first visit to a circuit waits
 for the server's terrain build ("Building VIR terrain from USGS elevation
 data…", about 2 minutes); later visits load in a second or two.
 
-**Place by Garmin's lane position on the track** adds a local correction
-to **Align to track**. Enable it in **On the track** for any camera.
+**Use Garmin lane position** adds a local correction to **Align to track**.
+Enable it under **Track debug → Car placement** for any camera.
 It starts off and the browser remembers the selection. The **Garmin**
 camera (`view=garmin`) only changes the viewpoint.
 
-**Across** defaults to Garmin's fixed course width (10.64 m in the VIR
+**Lane width** defaults to Garmin's fixed course width (10.64 m in the VIR
 data). The other choices are the model's average (11.1 m on VIR Full)
 and its width at each point. Replay interprets `lateral_position` as a
 share from left to right and uses `(0.5 − share) × width` metres left of
@@ -952,9 +964,10 @@ for each lap and ghost. Lap timing and video sync stay unchanged. Racing
 lines follow the device, the car's mount offsets its body, and suggested
 lines take the same correction at the same distance.
 
-**Track debug** (panel under the view, `replay/TrackDebugPanel.tsx`,
-`trackDebug.ts`, `flyCamera.ts`), for finding where the track and the data
-disagree:
+**Track debug** starts collapsed at the bottom of the replay page.
+Expand it to inspect placement, compare the model with the recorded path,
+or mark spots on the track (`replay/TrackDebugPanel.tsx`, `trackDebug.ts`,
+`flyCamera.ts`).
 
 - **Fly camera** (or N): a free camera over the track while the lap plays.
   W A S D move along the view, E and Q rise and sink, Shift is faster and Alt
@@ -983,7 +996,7 @@ footage with **Chase**. Switch lane placement on and off at the same time.
 The readout estimates body clearance using half the car's width. It cannot
 establish exact tyre contact or account for inaccuracies in the model's edges.
 
-**Weather and light** in the panel below the replay defaults to **Auto**.
+**Weather** in **Replay settings** defaults to **Auto**.
 **Sunny**, **Overcast** and **Wet** preview conditions at the session's
 time of day. **Golden hour** previews evening sunlight about 7° above
 the horizon on the same date. Previews leave the recording unchanged.
