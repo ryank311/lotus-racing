@@ -14,20 +14,24 @@ const CLEAR_M = 15
 // UVs are local to each quadrant of woodland.webp. Trunks sit at
 // different places in the source. Rotate around the base of each trunk.
 const TRUNKS = [[0.57, 0.94], [0.48, 0.95], [0.54, 0.88], [0.44, 0.87]]
+const SPECIES = ['oak', 'maple', 'evergreen', 'sycamore'] as const
 
 function treeGeometry(species: number): THREE.BufferGeometry {
   const [root, bottom] = TRUNKS[species]
-  const pos: number[] = [], uv: number[] = [], normals: number[] = [], indices: number[] = []
+  const pos: number[] = [], uv: number[] = [], winter: number[] = [], normals: number[] = [], indices: number[] = []
   for (let k = 0; k < 2; k++) {
     const a = k * Math.PI / 2, x = Math.cos(a), z = Math.sin(a)
     for (const y of [0, 0.45, 1]) {
-      for (const u of [0, 0.5, 1]) {
+      for (const u of [0, root, 1]) {
         const side = (u - root) * 1.1
         pos.push(x * side, y, z * side)
         // The normal turns upwards at the crown, out at its widest.
         const n = new THREE.Vector3(x * side, 0.2 + y * y, z * side).normalize()
         normals.push(n.x, n.y, n.z)
         uv.push(((species % 2) + 0.005 + u * 0.99) / 2, 1 - (Math.floor(species / 2) + bottom * (1 - y) + 0.03 * y) / 2)
+        // Keep both crossed faces joined at the trunk. The bare atlas has
+        // a centred trunk and the same top-down UVs as a single model tree.
+        winter.push(u === root ? 0.5 : u, 1 - y)
       }
     }
     for (const j of [0, 1, 3, 4]) {
@@ -39,6 +43,7 @@ function treeGeometry(species: number): THREE.BufferGeometry {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+  geometry.setAttribute('winterUv', new THREE.Float32BufferAttribute(winter, 2))
   geometry.setIndex(indices)
   return geometry
 }
@@ -124,19 +129,22 @@ export async function buildTrees(road: RoadModel, pixels: ImageData | null, info
     return null
   }
   map.colorSpace = THREE.SRGBColorSpace
-  const material = new THREE.MeshLambertMaterial({ map, alphaTest: 0.43 })
-  material.defines = { CROSSED_CROWNS: 1 }
-  patchCutoutMaterial(material, 'foliage')
-  // A generated tree has a single copy of each face, whereas an imported
-  // tree supplies a separate face (and UVs) for each side.
-  material.side = THREE.DoubleSide
+  const materials = SPECIES.map(species => {
+    const material = new THREE.MeshLambertMaterial({ map, alphaTest: 0.43 })
+    material.defines = { CROSSED_CROWNS: 1 }
+    patchCutoutMaterial(material, 'foliage', species)
+    // A generated tree has a single copy of each face, whereas an imported
+    // tree supplies a separate face (and UVs) for each side.
+    material.side = THREE.DoubleSide
+    return material
+  })
   const shapes = TRUNKS.map((_, i) => treeGeometry(i))
   const group = new THREE.Group()
   group.name = 'trees'
   for (const tile of tiles.values()) {
     tile.forEach((trees, species) => {
       if (!trees.length) return
-      const mesh = new THREE.InstancedMesh(shapes[species], material, trees.length)
+      const mesh = new THREE.InstancedMesh(shapes[species], materials[species], trees.length)
       mesh.name = 'tree'
       trees.forEach(({ matrix, tint }, i) => { mesh.setMatrixAt(i, matrix); mesh.setColorAt(i, tint) })
       mesh.computeBoundingSphere()

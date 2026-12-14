@@ -127,6 +127,31 @@ export async function smoke() {
     const footprints = CONTACT_UNIFORMS.uFootprint.value
     check(footprints[0].z === 1 && !footprints[1].z, 'Expected one set of tyre shadows')
     check(VEHICLE_UNIFORMS.uTrackReady.value && !PAVEMENT_UNIFORMS.uMirrorReady.value, 'Wrong dry reflections')
+    // Change seasons on the paused circuit. Leaves and evergreens share an
+    // atlas in summer. Only the hardwoods should change maps in winter.
+    const trees = world.group.getObjectByName('trees')!.children as THREE.InstancedMesh[]
+    const crowns = [...new Set(trees.map(t => t.material as THREE.MeshLambertMaterial))]
+    const summer = crowns.map(m => m.map)
+    const changes = (pixels: Uint8Array) => pixels.reduce((n, c, i) => n + +(Math.abs(dry[i] - c) > 7), 0)
+    check(crowns.some(m => m.userData.winterTile == null) && crowns.some(m => m.userData.winterTile != null), 'Missing tree varieties')
+    e.setLook(lookFor(scene, 'sunny', 'winter'))
+    e.setLook(lookFor(scene, 'sunny', 'fall')) // overtake the pending image
+    check(changes(await render()) > 1000, 'No fall colour in the frame')
+    check(crowns.every((m, i) => m.map === summer[i]), 'Late winter image replaced fall trees')
+    e.setLook(lookFor(scene, 'sunny', 'winter'))
+    await e.prepare()
+    check(changes(await render()) > 1000, 'No winter colour in the frame')
+    check(trees.every(t => {
+      const m = t.material as THREE.MeshLambertMaterial
+      const changed = m.map !== summer[crowns.indexOf(m)]
+      const bare = t.geometry.getAttribute('uv') === t.geometry.getAttribute('winterUv')
+      return m.userData.winterTile == null ? !changed && !bare : changed && bare
+    }), 'Expected bare branches on hardwoods and unchanged pines')
+    e.setLook(lookFor(scene, 'sunny', 'spring'))
+    check(changes(await render()) > 1000, 'No spring growth in the frame')
+    check(crowns.every((m, i) => m.map === summer[i] && m.alphaTest === 0.43), 'Leaf maps or cut-offs not restored')
+    e.setLook(lookFor(scene, 'sunny'))
+    check(changes(await render()) < 1000, 'Did not return to the same summer view')
     e.setLook(lookFor(scene, 'wet'))
     const wet = await render()
     check(PAVEMENT_UNIFORMS.uMirrorReady.value, 'Missing wet reflection')
@@ -182,7 +207,7 @@ export async function smoke() {
     check(WORLD_UNIFORMS.uTime.value === 3.5, 'Weather did not follow seek')
     e.setGraphics('high')
     e.setView('chase')
-    e.setLook(lookFor(scene, 'wet'))
+    e.setLook(lookFor(scene, 'wet', 'winter'))
     await render()
     for (let attempt = 0; attempt < 2; attempt++) {
       const loss = gl.getExtension('WEBGL_lose_context')
@@ -201,10 +226,13 @@ export async function smoke() {
     }
     const offline = await buildWorld(track, null, lap, 4)
     e.setWorld(offline)
+    check(crowns.every((m, i) => m.map === summer[i]), 'The old world disposed the shared winter texture')
     await e.prepare()
     check(offline.note?.includes('estimated') && offline.trees > 0 && !offline.edges, 'Missing offline terrain or notice')
     const trunk = new THREE.Matrix4()
     for (const tile of offline.group.getObjectByName('trees')!.children as THREE.InstancedMesh[]) {
+      const m = tile.material as THREE.MeshLambertMaterial
+      if (m.userData.winterTile != null) check(tile.geometry.getAttribute('uv') === tile.geometry.getAttribute('winterUv'), 'Winter lost on track switch')
       for (let i = 0; i < tile.count; i++) {
         tile.getMatrixAt(i, trunk)
         const x = trunk.elements[12], z = trunk.elements[14]

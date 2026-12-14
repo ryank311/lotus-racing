@@ -14,9 +14,14 @@ import { SunShadows, SHADOW_QUALITY, markWorldCasters, type ShadowQuality } from
 import { WORLD_UNIFORMS } from './surfaces'
 
 const lum = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
-// Ground and woods around the track, as the environment map sees them.
-const GROUND_ALBEDO = new THREE.Color(0.11, 0.13, 0.075)
-const WOODS_ALBEDO = new THREE.Color(0.045, 0.06, 0.035)
+// The broad reflections on paint and glass see these averages even when
+// local reflections are off. Linear albedos for the ground and the tree line.
+const LANDSCAPE = {
+  spring: { ground: new THREE.Color(0.09, 0.16, 0.054), woods: new THREE.Color(0.061, 0.095, 0.032) },
+  summer: { ground: new THREE.Color(0.11, 0.13, 0.075), woods: new THREE.Color(0.045, 0.06, 0.035) },
+  fall: { ground: new THREE.Color(0.14, 0.12, 0.061), woods: new THREE.Color(0.102, 0.051, 0.021) },
+  winter: { ground: new THREE.Color(0.175, 0.139, 0.092), woods: new THREE.Color(0.072, 0.069, 0.061) },
+}
 // ∫ (1 + 1.6 cos θ) / 2.6 · cos θ dω: the deck's irradiance per unit zenith radiance.
 const DECK_IRRADIANCE = (Math.PI + 1.6 * 2 * Math.PI / 3) / 2.6
 // Scene-referred middle grey for a fully adapted exposure.
@@ -154,6 +159,9 @@ export class Atmosphere {
     const dusk = 1 - THREE.MathUtils.smoothstep(elev, 0.06, 0.31)
     sunColor.g *= 1 - 0.32 * dusk
     sunColor.b *= 1 - 0.55 * dusk
+    // A small shift in direct light, without moving the recorded sun.
+    if (look.season === 'fall') sunColor.multiply(new THREE.Color(1.07, 0.98, 0.86))
+    if (look.season === 'winter') sunColor.multiply(new THREE.Color(0.95, 0.99, 1.095))
     const clearSunLevel = ratio * lum(clearSky)
     // Scale to the units: clear-sky white level reads 1.
     const scale = Math.PI / (lum(clearSky) + clearSunLevel)
@@ -171,6 +179,8 @@ export class Atmosphere {
     const horizon = horizonRadiance(state)
     const whiten = Math.min(1, 0.25 + 0.6 * (1 - look.visibilityKm / 32))
     state.haze = horizon.clone().lerp(new THREE.Color(0.91, 0.97, 1.06).multiplyScalar(lum(horizon) * 1.32), whiten)
+    if (look.season === 'fall') state.haze.multiply(new THREE.Color(1.08, 1, 0.92))
+    if (look.season === 'winter') state.haze.multiply(new THREE.Color(0.9, 0.99, 1.12))
     const sunThrough = (1 - look.overcast) ** 2
     state.hazeSun = sunColor.clone().multiplyScalar(sunNormal / scale * 0.0025 * (32 / look.visibilityKm) ** 0.5 * sunThrough)
     state.hazeHeight = look.visibilityKm < 4 ? 0.26 : 0.035 + 0.08 * (1 - look.visibilityKm / 32)
@@ -192,8 +202,9 @@ export class Atmosphere {
     // The environment: sky, woods and ground, lit by the same light (scene units).
     const total = skyE.clone().add(sunColor.clone().multiplyScalar(sunIntensity * elev))
     const hazeScene = state.haze.clone().multiplyScalar(scale)
-    this.envGround.material.color.copy(GROUND_ALBEDO).multiply(total).multiplyScalar(1 / Math.PI)
-    const woods = WOODS_ALBEDO.clone().multiply(skyE.clone().add(sunColor.clone().multiplyScalar(sunIntensity * elev * 0.35))).multiplyScalar(1 / Math.PI)
+    const landscape = LANDSCAPE[look.season]
+    this.envGround.material.color.copy(landscape.ground).multiply(total).multiplyScalar(1 / Math.PI)
+    const woods = landscape.woods.clone().multiply(skyE.clone().add(sunColor.clone().multiplyScalar(sunIntensity * elev * 0.35))).multiplyScalar(1 / Math.PI)
     this.envWoods.material.color.copy(woods.lerp(hazeScene, Math.min(0.6, 0.5 * (1 - Math.exp(-0.5 * 3.912 / look.visibilityKm)))))
     this.scale = scale
     this.state = { look, exposure, sunIntensity, sunColor, skyIrradiance: skyE, hazeColor: hazeScene }
@@ -217,6 +228,7 @@ export class Atmosphere {
     u.uFogFalloff.value = look.visibilityKm < 4 ? 1 / 70 : 1 / 1500
     u.uFogBase.value = this.groundY
     u.uWet.value = look.wetness
+    u.uSeason.value.set(+(look.season === 'spring'), +(look.season === 'fall'), +(look.season === 'winter'))
     u.uRain.value = look.rain
     u.uCumulus.value = look.cumulus
     u.cloudNoise.value = this.sky.uniforms.cloudNoise.value

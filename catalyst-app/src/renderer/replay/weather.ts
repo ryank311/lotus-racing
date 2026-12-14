@@ -10,9 +10,14 @@ import { sunPosition, type SunPosition } from './sun'
 export const WEATHER_CHOICES = ['auto', 'sunny', 'golden', 'overcast', 'wet'] as const
 export type WeatherChoice = typeof WEATHER_CHOICES[number]
 
+export const SEASON_CHOICES = ['auto', 'spring', 'summer', 'fall', 'winter'] as const
+export type SeasonChoice = typeof SEASON_CHOICES[number]
+export type Season = Exclude<SeasonChoice, 'auto'>
+
 export interface Look {
   /** What it is, for the page ("Cloudy", "Sunny"). */
   label: string
+  season: Season
   sun: SunPosition
   /** Fair-weather cumulus over a clear sky, 0–1 of it. */
   cumulus: number
@@ -77,9 +82,35 @@ function startUtc(scene: ReplayScene): number | null {
   return offset == null || !Number.isFinite(wall) ? null : wall - offset * 60000
 }
 
-export function lookFor(scene: ReplayScene, choice: WeatherChoice): Look {
+/** Day on the track's clock. A viewer on the other side of midnight sees the same trees. */
+export function trackDate(scene: ReplayScene): string | null {
+  const c = scene.conditions
+  for (const local of [c?.localStart, scene.sessionStart]) {
+    const day = local?.slice(0, 10)
+    if (!day || !/^\d{4}-\d\d-\d\d$/.test(day)) continue
+    const ms = Date.parse(day)
+    if (Number.isFinite(ms) && new Date(ms).toISOString().startsWith(day)) return day
+  }
+  if (!c?.utcStart) return null
+  const { lat, lon } = where(scene)
+  const offset = c.utcOffsetMin ?? estimateUtcOffsetMin(lat, lon, c.utcStart) ?? 0
+  const localMs = Date.parse(c.utcStart) + offset * 60_000
+  return Number.isFinite(localMs) ? new Date(localMs).toISOString().slice(0, 10) : null
+}
+
+// Three-month meteorological seasons. Without a date keep the original, leafy track.
+const QUARTERS: Season[] = ['winter', 'spring', 'summer', 'fall']
+function seasonFor(scene: ReplayScene, lat: number): Season {
+  const day = trackDate(scene)
+  if (!day) return 'summer'
+  const month = Number(day.slice(5, 7))
+  return QUARTERS[Math.floor((month + (lat < 0 ? 6 : 0)) % 12 / 3)]
+}
+
+export function lookFor(scene: ReplayScene, choice: WeatherChoice, timeOfYear: SeasonChoice = 'auto'): Look {
   const c: Partial<ReplayConditions> = scene.conditions ?? {}
   const { lat, lon } = where(scene)
+  const season = timeOfYear === 'auto' ? seasonFor(scene, lat) : timeOfYear
   // A few minutes into the session: laps start after the out lap.
   const utc = startUtc(scene)
   const sun = choice === 'golden' ? eveningSun(utc, lat, lon)
@@ -104,7 +135,7 @@ export function lookFor(scene: ReplayScene, choice: WeatherChoice): Look {
   const windMps = choice === 'auto' && wind != null ? Math.min(12, wind / 3.6) : choice === 'wet' ? 4 : 2
   const windToDeg = ((c.windFromDeg ?? 250) + 180) % 360
   const label = choice === 'auto' ? c.description || 'Weather unknown' : { sunny: 'Sunny', golden: 'Golden hour', overcast: 'Overcast', wet: 'Wet' }[choice]
-  return { label, sun, ...sky, wetness, visibilityKm, turbidity, windMps, windToDeg }
+  return { label, season, sun, ...sky, wetness, visibilityKm, turbidity, windMps, windToDeg }
 }
 
 // Find the evening light on this date at this circuit. At extreme latitudes

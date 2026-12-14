@@ -4,7 +4,7 @@ import * as THREE from 'three'
 import { circuit } from './fixtures/replayCircuit'
 import { cloudVolume } from '../src/renderer/replay/clouds'
 import { patchCutoutMaterial } from '../src/renderer/replay/foliage'
-import { lookFor, WEATHER_CHOICES } from '../src/renderer/replay/weather'
+import { lookFor, SEASON_CHOICES, trackDate, WEATHER_CHOICES } from '../src/renderer/replay/weather'
 import { mirrorView, rearViewsOf } from '../src/renderer/replay/reflections'
 import { CAR_LAYER, WORLD_LAYER } from '../src/renderer/replay/shadows'
 import { RoadModel } from '../src/renderer/replay/road'
@@ -77,6 +77,73 @@ test('trackside pans from a fixed mount and keeps a car in frame, including afte
     tripod.reset()
     assert.ok(Math.abs(shot(0).y - first.y - 3) < 1e-8)
   }
+})
+
+test('automatic season uses the track calendar, including southern and local midnight boundaries', () => {
+  const { scene } = circuit()
+  const c = scene.conditions!
+  for (const [lat, seasons] of [
+    [36, ['winter', 'spring', 'summer', 'fall']],
+    [-36, ['summer', 'fall', 'winter', 'spring']],
+  ] as const) {
+    scene.track.line.lat.fill(lat)
+    for (let month = 1; month <= 12; month++) {
+      c.localStart = `2026-${String(month).padStart(2, '0')}-01 00:01:00`
+      assert.equal(lookFor(scene, 'auto').season, seasons[Math.floor(month / 3) % 4], `${lat}°, month ${month}`)
+    }
+  }
+  scene.track.line.lat.fill(36)
+  c.localStart = '2024-02-29 23:55:00'
+  c.utcStart = '2024-03-01T04:55:00Z'
+  c.utcOffsetMin = -300
+  assert.equal(lookFor(scene, 'auto').season, 'winter')
+  scene.sessionStart = c.localStart = null
+  assert.equal(trackDate(scene), '2024-02-29')
+  assert.equal(lookFor(scene, 'sunny').season, 'winter')
+  c.utcOffsetMin = null
+  assert.equal(trackDate(scene), '2024-02-29')
+  delete scene.conditions
+  scene.sessionStart = '2026-10-30 16:40:46'
+  assert.equal(lookFor(scene, 'auto').season, 'fall')
+  for (const date of [null, '', 'unknown', '2026-02-29', '2026-13-01']) {
+    scene.sessionStart = date
+    assert.equal(trackDate(scene), null)
+    assert.equal(lookFor(scene, 'auto').season, 'summer')
+  }
+})
+
+test('every season can be previewed independently of weather, track state, wind and sun', () => {
+  const { scene } = circuit()
+  scene.conditions!.surface = 'damp'
+  const before = structuredClone(scene)
+  for (const weather of WEATHER_CHOICES) {
+    const original = lookFor(scene, weather)
+    for (const season of SEASON_CHOICES) {
+      assert.deepEqual(lookFor(scene, weather, season), { ...original, season: season === 'auto' ? 'summer' : season })
+    }
+    assert.deepEqual(lookFor(scene, weather, 'auto'), original)
+  }
+  assert.deepEqual(scene, before)
+})
+
+test('only identified hardwoods and wide tree lines get bare winter maps on a converted circuit', () => {
+  function tree(name: string, file: string, width = 512) {
+    const map = new THREE.Texture()
+    map.name = file
+    map.image = { width, height: 512 }
+    const material = new THREE.MeshLambertMaterial({ name, map, alphaTest: 0.4 })
+    patchCutoutMaterial(material, 'foliage')
+    return material.userData.winterTile
+  }
+  assert.equal(tree('24 - Default', 'OAKTREE6.dds'), 0)
+  assert.equal(tree('TREE03', 'MAPLE3.dds'), 1)
+  assert.equal(tree('TREE02', 'SYCAMORE2.dds'), 2)
+  assert.equal(tree('WILLOWOAK3', 'OAKTREE1.dds'), 3)
+  assert.equal(tree('TREELINE1', 'TREELINE1_MOD.dds', 2048), 'woodline')
+  for (const name of ['TREE_LOLLOBY03', 'treea.dds', 'treeb.dds', 'pine', 'DEAD TREE', 'GRANDSTANDFRAME', 'BUSHES', 'unknown']) {
+    assert.equal(tree(name, name), undefined, name)
+  }
+  assert.equal(tree('maple', 'many.dds', 2048), undefined)
 })
 
 test('weather previews leave the recorded time, surface and wind intact', () => {

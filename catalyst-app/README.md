@@ -665,8 +665,8 @@ Play; where the browser still refuses (Low Power Mode, an autoplay setting)
 the video says "Tap the video to play it".
 
 **Replay settings** sits directly below the player. Use it to show the
-speed-coloured racing line, compare another lap's line, choose weather and
-graphics quality, and switch coaching overlays on or off. The browser
+speed-coloured racing line, compare another lap's line, choose weather,
+time of year and graphics quality, and switch coaching overlays on or off. The browser
 remembers the line switches independently. **Controls** lists playback,
 camera and comparison shortcuts.
 
@@ -804,6 +804,11 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   ground plane. `trees.ts` places four varieties of instanced trees over
   forest in the aerial photo, at least 15 m off the tarmac. Each canopy
   uses a pair of textured cutouts with a shared crown shape for lighting.
+  `foliage.ts` colours leaves by species and position on both generated
+  and converted circuits. `winterTrees.ts` loads bare branches on demand
+  for known hardwoods and wide woodland backdrops. It keeps conifers
+  green and retains the shape of unidentified trees and mixed shrubs.
+  The same trees appear in the scene, shadows and local reflections.
 - `lapPath.ts` and `engine.ts` preserve the lap time, position and heading
   along the measured line. The chase camera eases its heading and height.
   The driver's eyes stay with the seat, with some head stabilization over
@@ -1023,13 +1028,21 @@ establish exact tyre contact or account for inaccuracies in the model's edges.
 time of day. **Golden hour** previews evening sunlight about 7° above
 the horizon on the same date. Previews leave the recording unchanged.
 
+**Time of year** defaults to **Auto**. It uses the main lap's local
+session date at the track. In the northern hemisphere, spring starts on
+March 1, summer on June 1, fall on September 1 and winter on December 1.
+The southern hemisphere shifts these seasons by six months. A missing
+date defaults to summer. Select a season to preview the trees, grass,
+lighting and reflections without changing the weather, surface or sun
+position. Choose **Auto** to follow the lap date again.
+
 **Graphics** defaults to **Auto**, which starts on High on standard devices
 and Low on constrained ones. As frame rate falls, Auto can lower
 resolution and detail. **High** adds denser blades, distant shadows and,
 on standard devices, local reflections and camera effects. **Medium**
 keeps lighter grass and shadows with sky reflections. **Low** uses
 textured ground, smaller shadows and no Garmin lens multisampling.
-The browser remembers both your weather and graphics selections.
+The browser remembers weather, time of year and graphics independently.
 
 **iPhone and iPad** (`replay/budget.ts`): every browser there is WebKit, and a
 tab over its memory budget is reloaded ("A problem repeatedly occurred"); the

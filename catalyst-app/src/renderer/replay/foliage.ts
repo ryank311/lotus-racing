@@ -36,10 +36,18 @@ const CUTOUT_ALPHA = /* glsl */`
   #ifdef USE_MAP
     vec2 texel = vMapUv * vec2( textureSize( map, 0 ) );
     float mipLevel = max( 0.0, 0.5 * log2( max( dot( dFdx( texel ), dFdx( texel ) ), dot( dFdy( texel ), dFdy( texel ) ) ) ) );
+    #ifdef LEAF_CANOPY
+      // Bare twigs cover fractions of a pixel. Keep those fine gaps in
+      // the multisampled view instead of thickening them like leaves.
+      float branches = saturate((diffuseColor.a - 0.085) * (1.2 + min(5.0, mipLevel) * 0.095));
+    #endif
     diffuseColor.a *= 1.0 + min(5.0, mipLevel) * 0.23;
   #endif
   #ifdef ALPHA_TO_COVERAGE
     diffuseColor.a = clamp( ( diffuseColor.a - alphaTest ) / max( fwidth( diffuseColor.a ), 0.0001 ) + 0.5, 0.0, 1.0 );
+    #if defined(LEAF_CANOPY) && defined(USE_MAP)
+      if (uSeason.z > 0.0 && uCrown.y > 0.0 && !uReflectionCapture) diffuseColor.a = branches;
+    #endif
     if ( diffuseColor.a == 0.0 ) discard;
   #else
     if ( diffuseColor.a < alphaTest ) discard;
@@ -63,14 +71,64 @@ void RE_Direct_Foliage( const in IncidentLight directLight, const in vec3 geomet
 #define RE_Direct RE_Direct_Foliage
 `
 
-// Wet leaves are darker.
-const FOLIAGE_WET = /* glsl */`
+const CROWNS = {
+  oak: { hue: 0.55, tile: 0 }, maple: { hue: 0.14, tile: 1 },
+  sycamore: { hue: 0.84, tile: 2 }, redOak: { hue: 0.38, tile: 3 },
+  woodline: { hue: 0.62, tile: 'woodline' }, mixed: { hue: 0.66, tile: null },
+  evergreen: { hue: -1, tile: null },
+} as const
+type TreeKind = keyof typeof CROWNS
+
+// Some ksTree materials contain a whole wood, a strip of shrubs, or even
+// grandstand bracing. Only known single hardwoods can take a bare crown.
+function treeKind(name: string, texture: THREE.Texture): TreeKind | null {
+  const tag = (name + ' ' + texture.name).toLowerCase()
+  if (/dead|frame|grandstand/.test(tag)) return null
+  if (/pine|spruce|cedar|cypress|conifer|lolloby|loblolly|\bfir\b|tree[ab]\.dds/.test(tag)) return 'evergreen'
+  const image = texture.image as { width: number; height: number } | null
+  if (/tree[ _-]*line/.test(tag) && image && image.width >= image.height * 3) return 'woodline'
+  if (/tree[ _-]*line|bush|hedge|forest|atlas/.test(tag) || (image && image.width > image.height * 1.4)) return 'mixed'
+  if (/maple|sweetgum/.test(tag)) return 'maple'
+  if (/sycamore|birch|aspen|poplar/.test(tag)) return 'sycamore'
+  if (/willowoak|red[ _-]*oak/.test(tag)) return 'redOak'
+  if (/oak|elm|beech|deciduous/.test(tag)) return 'oak'
+  return 'mixed'
+}
+
+// Maples turn red first, sycamores go to gold. The lookup in track metres
+// varies that across a grove without changing as the camera drives by.
+const FOLIAGE_COLOR = /* glsl */`
   #ifdef CROSSED_CROWNS
     // Crossed crowns have two faces. Fade the edge-on one before its
     // mipmaps cover the transparent gaps between twigs.
     vec3 planeNormal = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
     float facing = abs(dot(planeNormal, normalize(cameraPosition - vWorldPos)));
     diffuseColor.a *= smoothstep(0.06, 0.35, facing);
+  #endif
+  #ifdef USE_MAP
+  if (uCrown.x >= -1.0 && dot(uSeason, vec3(1.0)) > 0.0) {
+    // Test the original texel, before instance tints, to leave bark alone.
+    vec3 leaf = sampledDiffuseColor.rgb;
+    float green = max(0.004, leaf.g);
+    float mask = smoothstep(0.03, 0.24, (leaf.g - leaf.b) / green)
+               * smoothstep(-0.17, 0.05, (leaf.g - leaf.r) / green);
+    vec3 c = diffuseColor.rgb;
+    if (uCrown.x < 0.0) {
+      c *= 1.0 + uSeason.x * vec3(0.12, 0.16, 0.02) - uSeason.z * vec3(0.06, 0.14, 0.02);
+    } else {
+      c *= 1.0 + uSeason.x * vec3(0.48, 0.65, 0.02);
+      if (uSeason.y > 0.0) {
+        vec2 grove = texture2D(uMacro, vWorldPos.xz * 0.0065 + vWorldPos.y * 0.001).rg;
+        float hue = clamp(uCrown.x + dot(grove - 0.5, vec2(1.45, 1.08)), 0.0, 1.0);
+        vec3 color = mix(vec3(2.49, 0.122, 0.041), vec3(2.68, 0.65, 0.062), smoothstep(0.0, 0.6, hue));
+        color = mix(color, vec3(2.58, 1.59, 0.14), smoothstep(0.5, 1.0, hue));
+        c = mix(c, color * c.g, 0.95 - 0.68 * smoothstep(0.61, 0.8, grove.g));
+      }
+      // Shrubs, distant woodland and a fallback while branches decode.
+      c = mix(c, c.g * vec3(0.76, 0.69, 0.56), 0.9 * uSeason.z);
+    }
+    diffuseColor.rgb = mix(diffuseColor.rgb, c, mask);
+  }
   #endif
   diffuseColor.rgb *= 1.0 - 0.2 * uWet;
 `
@@ -84,7 +142,7 @@ const WIRE = /fenc(?:e|ing)|chain[ _-]*link|wire[ _-]*mesh|catch[ _-]*net|railin
  * Sets up an alpha-tested world material (alpha to coverage, sides, foliage
  * light) and patches it with the world's shading (patchWorldMaterial).
  */
-export function patchCutoutMaterial(material: THREE.MeshLambertMaterial | THREE.MeshStandardMaterial, kind: SurfaceKind) {
+export function patchCutoutMaterial(material: THREE.MeshLambertMaterial | THREE.MeshStandardMaterial, kind: SurfaceKind, species?: TreeKind) {
   if (kind === 'object' && material.alphaTest > 0 && material.map && WIRE.test(material.name + ' ' + material.map.name)) {
     // Blend the original coverage even on single-sample targets (mirrors).
     // Keep the model's alphaTest for three's separate shadow depth pass.
@@ -104,9 +162,16 @@ export function patchCutoutMaterial(material: THREE.MeshLambertMaterial | THREE.
   // model converted before the converter left it one-sided.
   material.side = THREE.FrontSide
   material.shadowSide = THREE.DoubleSide
+  const tree = species ?? (material.map && treeKind(material.name, material.map))
+  const crown = tree ? CROWNS[tree] : null
+  if (crown?.tile != null) material.userData.winterTile = crown.tile
   const lambert = (material as THREE.MeshLambertMaterial).isMeshLambertMaterial === true
-  patchWorldMaterial(material, kind, f => {
-    f = f.replace('#include <alphatest_fragment>', `${FOLIAGE_WET}\n${CUTOUT_ALPHA}`)
+  patchWorldMaterial(material, kind, (f, uniforms) => {
+    // One program across the grove. Hue runs from red to gold, with -1
+    // for conifers and -2 for uncoloured props. Y marks winter cutouts.
+    uniforms.uCrown = { value: new THREE.Vector2(crown?.hue ?? -2, crown?.tile != null ? 1 : 0) }
+    f = 'uniform vec2 uCrown;\n' + f
+    f = f.replace('#include <alphatest_fragment>', `${FOLIAGE_COLOR}\n${CUTOUT_ALPHA}`)
     f = f.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\n normal *= faceDirection;\n#endif')
     return lambert ? f.replace('#include <lights_lambert_pars_fragment>', `#include <lights_lambert_pars_fragment>\n${FOLIAGE_LIGHT}`) : f
   }, 'foliage')

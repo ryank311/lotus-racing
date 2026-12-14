@@ -23,6 +23,7 @@ import { disposeDetailTextures, ensureDetailTextures, patchVehicle } from './sur
 import { markReflectors, rearViewsOf, TrackReflections, VEHICLE_UNIFORMS } from './reflections'
 import { Precipitation } from './precipitation'
 import { GrassField, GRASS_QUALITY } from './grass'
+import { WinterTrees } from './winterTrees'
 import type { Look as WeatherLook } from './weather'
 import { fitToRoad, type RoadFit, type TrackEdges } from './align'
 import { anyReleased, releaseUploaded, releaseWhenUploaded, replayProfile } from './budget'
@@ -229,6 +230,11 @@ export class ReplayEngine {
   /** Sky, sun, shadows, haze, environment and exposure for the session's weather. */
   readonly atmosphere: Atmosphere
   private reflections = new TrackReflections()
+  private winterTrees = new WinterTrees(() => {
+    this.atmosphere.shadows.refresh()
+    this.reflections.invalidate()
+    this.invalidate()
+  })
   private precipitation = new Precipitation(this.scene)
   private shadowedBodies = new WeakSet<THREE.Object3D>()
   private quality: GraphicsLevel = replayProfile().autoGraphics
@@ -385,6 +391,7 @@ export class ReplayEngine {
 
   /** The session's weather and light (weather.ts lookFor). */
   setLook(look: WeatherLook) {
+    this.winterTrees.update(this.world?.group ?? null, look.season)
     this.atmosphere.apply(look)
     this.reflections.invalidate()
     this.wind = [look.windToDeg, look.windMps]
@@ -574,7 +581,7 @@ export class ReplayEngine {
     this.atmosphere.update(this.camera, this.timeMs / 1000, this.car.root.visible ? this.car.root.position : null)
     const first = this.viewTarget
     const bodies = [this.car.body, this.ghostCar.body]
-    await this.warmScene(this.scene)
+    await Promise.all([this.warmScene(this.scene), this.winterTrees.ready])
     if (this.disposed || this.lost) return
     onStep?.('Rendering the first frames')
     // The bodies in the scene were compiled with it: they show in the frames that upload their textures.
@@ -598,6 +605,7 @@ export class ReplayEngine {
     this.warmingScene = null
     this.reflections.invalidate()
     if (world) markReflectors(world.group)
+    this.winterTrees.update(world?.group ?? null, this.atmosphere.state?.look.season)
     if (this.world) { this.scene.remove(this.world.group); this.world.dispose() }
     this.world = world
     this.car.ride.reset()
@@ -1594,6 +1602,7 @@ export class ReplayEngine {
     canvas.removeEventListener('wheel', this.onWheel)
     canvas.removeEventListener('contextmenu', this.onContextMenu)
     this.setWorld(null)
+    this.winterTrees.dispose()
     for (const line of [this.racingLine, this.ghostLine]) if (line) disposeObject(line)
     this.clearCars()
     this.clearGhostBody()

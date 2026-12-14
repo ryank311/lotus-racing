@@ -27,7 +27,7 @@ import { REPLAY_DEBUG } from '../replay/debug'
 import { GRAPHICS_CHOICES, ReplaySettings, type GraphicsChoice } from '../replay/ReplaySettings'
 import { ReplayHud, clock, frameWriter, labelClock, useFrameValue, type FrameSource } from '../replay/Hud'
 import { CoachingCallout, CoachingPanel, useReplayCoaching } from '../replay/ReplayCoaching'
-import { WEATHER_CHOICES, lookFor, type WeatherChoice } from '../replay/weather'
+import { SEASON_CHOICES, WEATHER_CHOICES, lookFor, type SeasonChoice, type WeatherChoice } from '../replay/weather'
 import { TrackDebugPanel, TrackDebugReadout, useTrackDebug } from '../replay/TrackDebugPanel'
 import { isTextEntry } from '../replay/flyCamera'
 import '../replay/replay.css'
@@ -356,7 +356,8 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
 
   // ── Weather and graphics ───────────────────────────────────────────────
   const [weather, setWeather] = useState<WeatherChoice>(() => readStored(WEATHER_KEY, WEATHER_CHOICES, 'auto'))
-  const look = useMemo(() => (scene ? lookFor(scene, weather) : null), [scene, weather])
+  const [season, setSeason] = useState<SeasonChoice>(() => readStored(SEASON_KEY, SEASON_CHOICES, 'auto'))
+  const look = useMemo(() => (scene ? lookFor(scene, weather, season) : null), [scene, weather, season])
   useEffect(() => { if (engine && look) engine.setLook(look) }, [engine, look])
   const [graphics, setGraphics] = useState<GraphicsChoice>(() => readStored(GRAPHICS_KEY, GRAPHICS_CHOICES, 'auto'))
   useEffect(() => { engine?.setGraphics(graphics) }, [engine, graphics])
@@ -604,6 +605,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
         compared={ghostPath ? { label: ghostLabel ?? comparedName, rival: !!rivalRef, marked, onMark: setMarked } : null}
         coaching={coaching} look={look}
         weather={weather} onWeather={value => { setWeather(value); store(WEATHER_KEY, value) }}
+        season={season} onSeason={value => { setSeason(value); store(SEASON_KEY, value) }}
         graphics={graphics} onGraphics={value => { setGraphics(value); store(GRAPHICS_KEY, value) }} />}
       {lapPath && id && <CoachingPanel coaching={coaching} engine={engine} lap={lapPath} sessionGuid={id} />}
       {engine && lapPath && scene && <TrackDebugPanel engine={engine} debug={trackDebug} fly={fly} onFly={setFly} corners={scene.track.corners}
@@ -641,6 +643,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
 const RACING_LINE_KEY = 'catalyst:replay-racing-line'
 const GHOST_LINE_KEY = 'catalyst:replay-ghost-line'
 const WEATHER_KEY = 'catalyst:replay-weather'
+const SEASON_KEY = 'catalyst:replay-season'
 const ALIGN_KEY = 'catalyst:replay-align'
 const LANE_KEY = 'catalyst:replay-lane'
 const LANE_WIDTH_KEY = 'catalyst:replay-lane-width'

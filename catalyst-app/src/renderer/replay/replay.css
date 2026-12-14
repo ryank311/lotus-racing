@@ -266,7 +266,7 @@
 .replay-settings > header button:is(:hover, [aria-expanded=true]) { color: var(--text); }
 .replay-help:not([hidden]) { display: flex; flex-wrap: wrap; gap: 12px 22px; padding: 14px var(--inset); background: var(--bg-elev); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-dim); }
 .replay-help kbd, .replay-debug kbd { padding: 2px 5px; border: 1px solid var(--border-strong); border-radius: 3px; color: var(--text); font: 10px var(--font-mono); }
-.replay-options { display: grid; grid-template-columns: minmax(218px, .85fr) minmax(380px, 1.45fr) minmax(278px, 1fr); padding: 20px 0; }
+.replay-options { display: grid; grid-template-columns: minmax(199px, .8fr) minmax(350px, 1.32fr) minmax(325px, 1.22fr) minmax(264px, 1fr); padding: 20px 0; }
 .replay-options > div { display: grid; gap: 9px; align-content: start; padding: 0 var(--inset); min-width: 0; }
 .replay-options > div + div { border-left: 1px solid var(--border); }
 .replay-setting-title { min-height: 22px; font: 700 14px/1.3 var(--font-body); }
@@ -287,6 +287,7 @@
 .replay-options-group input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .replay-options-group label:has(:focus-visible) { outline: 2px solid var(--cyan); outline-offset: 1px; }
 .replay-weather .replay-options-group { grid-auto-flow: row; grid-template-columns: 1fr 1fr 1.45fr 1.23fr 1fr; }
+.replay-season .replay-options-group { grid-auto-flow: row; grid-template-columns: .9fr 1.1fr 1.28fr .78fr 1.08fr; }
 .replay-lines label { cursor: pointer; }
 .replay-settings [role=switch] {
   appearance: none; width: 36px; height: 21px; margin: 0; flex: none; padding: 2px; cursor: pointer;
@@ -311,34 +312,29 @@
 .replay-settings .replay-coach-layers { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; padding-left: 0; }
 .replay-settings .replay-swatch { flex-shrink: 0; }
 
-@container replay-panels (min-width: 1200px) {
-  .replay-weather .replay-options-group label { flex-direction: row; gap: 7px; }
+@container replay-panels (min-width: 1660px) {
+  :is(.replay-weather, .replay-season) .replay-options-group label { flex-direction: row; gap: 6px; }
   .replay-options-group label { min-height: 42px; }
 }
-@container replay-panels (max-width: 909px) {
+@container replay-panels (max-width: 1280px) {
   .replay-settings { --inset: 16px; }
-  .replay-options { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); padding: 0; }
-  .replay-options > div { padding: 16px var(--inset); }
-  .replay-options .replay-lines { grid-column: 1 / -1; grid-template-columns: auto minmax(150px, 1fr); align-items: center; gap: 32px; }
-  .replay-lines .replay-setting-title { gap: 14px; }
-  .replay-options .replay-lines:has(.replay-compare-layers) { grid-template-columns: auto minmax(160px, 1fr) minmax(auto, 30%); gap: 20px; }
-  .replay-lines:has(.replay-compare-layers) .replay-legend { padding: 0; }
-  .replay-settings .replay-compare-layers { justify-content: end; }
-  .replay-legend { padding: 0; gap: 5px; }
-  .replay-options > .replay-weather { border-left: 0; }
-  .replay-options > div + div { border-top: 1px solid var(--border); }
 }
-@container replay-panels (max-width: 669px) {
+@container replay-panels (max-width: 1159px) {
+  .replay-options { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
+  .replay-options > div { padding: 16px var(--inset); }
+  .replay-options > div:nth-child(odd) { border-left: 0; }
+  .replay-options > div:nth-child(n + 3) { border-top: 1px solid var(--border); }
+}
+@container replay-panels (max-width: 719px) {
   .replay-settings { --inset: 14px; }
   .replay-settings h2 { font-size: 15px; }
   .replay-options { grid-template-columns: minmax(0, 1fr); }
   .replay-options > div { padding: 14px var(--inset); gap: 8px; }
   .replay-options > div + div { border-left: 0; }
-  .replay-options .replay-lines, .replay-options .replay-lines:has(.replay-compare-layers) { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .replay-settings .replay-compare-layers { justify-content: start; }
+  .replay-options > div + div { border-top: 1px solid var(--border); }
   .replay-setting-title { min-height: 26px; }
   .replay-lines label.replay-setting-title { min-height: 32px; }
-  .replay-weather .replay-options-group label { font-size: 11px; padding-inline: 1px; }
+  :is(.replay-weather, .replay-season) .replay-options-group label { font-size: 11px; padding-inline: 1px; }
   .replay-graphics .replay-options-group label { min-height: 40px; }
   .replay-settings .replay-coach-layers { display: grid; width: 100%; gap: 4px; }
   .replay-settings .replay-check { min-height: 36px; }
@@ -346,7 +342,7 @@
 @container replay-panels (max-width: 354px) {
   .replay-settings { --inset: 10px; }
   .replay-weather .replay-options-group { grid-template-columns: .8fr 1fr 1.45fr 1.15fr .7fr; }
-  .replay-weather .replay-options-group label { font-size: clamp(10px, 3.2cqi, 11px); }
+  :is(.replay-weather, .replay-season) .replay-options-group label { font-size: clamp(10px, 3.2cqi, 11px); }
   .replay-settings > header button svg { display: none; }
 }
 @media (forced-colors: active) {

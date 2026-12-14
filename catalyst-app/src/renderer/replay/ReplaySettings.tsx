@@ -7,7 +7,7 @@ import type { FrameState, ReplayEngine, ReplayView } from './engine'
 import { useFrameValue } from './Hud'
 import type { LapPath } from './lapPath'
 import { CoachingToggles, type ReplayCoachingState } from './ReplayCoaching'
-import { WEATHER_CHOICES, type Look, type WeatherChoice } from './weather'
+import { SEASON_CHOICES, WEATHER_CHOICES, trackDate, type Look, type SeasonChoice, type WeatherChoice } from './weather'
 
 export const GRAPHICS_CHOICES = ['auto', 'high', 'medium', 'low'] as const
 export type GraphicsChoice = typeof GRAPHICS_CHOICES[number]
@@ -19,6 +19,15 @@ const GRAPHICS_TITLES: Record<GraphicsChoice, string> = {
   low: 'Textured grass and simpler lighting',
 }
 const WEATHER_NAMES: Record<WeatherChoice, string> = { auto: 'Auto', sunny: 'Sunny', golden: 'Golden hour', overcast: 'Overcast', wet: 'Wet' }
+const SEASON_NAMES: Record<SeasonChoice, string> = { auto: 'Auto', spring: 'Spring', summer: 'Summer', fall: 'Fall', winter: 'Winter' }
+const SEASON_TITLES: Record<SeasonChoice, string> = {
+  auto: 'Match the lap date at the track',
+  spring: 'Fresh leaves and bright green grass',
+  summer: 'Full canopies and sunlit meadows',
+  fall: 'Copper, gold and red foliage',
+  winter: 'Bare branches, evergreens and pale grass',
+}
+const dateLabel = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 const ramp = `linear-gradient(to right, ${SPEED_RAMP.map(([t, color]) => `${color} ${t * 100}%`).join(', ')})`
 const frameQuality = (state: FrameState) => state.quality
@@ -31,6 +40,16 @@ function WeatherIcon({ choice }: { choice: WeatherChoice }) {
     {choice === 'golden' && <path d="M2 16h20M5 20h14M7 16a5 5 0 1 1 10 0M12 4v3M4 8l2 2m12 0 2-2" />}
     {choice === 'overcast' && <path transform="translate(0 2)" d={cloud} />}
     {choice === 'wet' && <path d={cloud + 'M8 19l-1 2m6-2-1 2m6-2-1 2'} />}
+  </svg>
+}
+
+function SeasonIcon({ choice }: { choice: SeasonChoice }) {
+  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {choice === 'auto' && <><rect x="3" y="5" width="18" height="16" rx="2.5" /><path d="M7.5 3v4m9-4v4M3 10h18m-12.5 5 2.5 2.5 4.5-4.5" /></>}
+    {choice === 'spring' && <path d="M12 21v-9C12 6 16 3 22 3c0 6-3 9-10 9Zm0 5C12 11 8 8 2 8c0 6 3 9 10 9Z" />}
+    {choice === 'summer' && <path d="M9 17H7a5 5 0 0 1-1-9.9A6 6 0 0 1 18 7a5 5 0 0 1-1 10h-2M12 21V10m0 5 3-3m-3 2-3-3" />}
+    {choice === 'fall' && <path d="M12 22v-8m0 4-7 1 1-3-4-4 3-1-.5-4 5 3L8 5l2 .5L12 2l2 3.5 2-.5-1.5 5 5-3-.5 4 3 1-4 4 1 3-7-1Z" />}
+    {choice === 'winter' && <path d="M12 2v20M3.34 7l17.32 10M3.34 17 20.66 7M9 4l3 3 3-3m0 16-3-3-3 3M3.6 10.6 7.7 9.5 6.6 5.4m10.8 13.2-1.1-4.1 4.1-1.1M3.6 13.4l4.1 1.1-1.1 4.1M17.4 5.4l-1.1 4.1 4.1 1.1" />}
   </svg>
 }
 
@@ -48,11 +67,13 @@ interface ReplaySettingsProps {
   look: Look
   weather: WeatherChoice
   onWeather: (value: WeatherChoice) => void
+  season: SeasonChoice
+  onSeason: (value: SeasonChoice) => void
   graphics: GraphicsChoice
   onGraphics: (value: GraphicsChoice) => void
 }
 
-export function ReplaySettings({ engine, scene, lap, view, lines, onLines, compared, coaching, look, weather, onWeather, graphics, onGraphics }: ReplaySettingsProps) {
+export function ReplaySettings({ engine, scene, lap, view, lines, onLines, compared, coaching, look, weather, onWeather, season, onSeason, graphics, onGraphics }: ReplaySettingsProps) {
   const [help, setHelp] = useState(false)
   const id = useId()
   const { conditions: c, units } = scene
@@ -70,6 +91,7 @@ export function ReplaySettings({ engine, scene, lap, view, lines, onLines, compa
   }
   const direction = COMPASS[Math.round((look.sun.azimuthDeg + 360) / 45) % 8]
   const time = weather !== 'golden' && c?.localStart?.slice(11, 16)
+  const day = trackDate(scene)
   // Subscribe only to quality changes, never re-render the controls per frame.
   const quality = useFrameValue<FrameState['quality'] | null>(engine, frameQuality, null)
   const speed = (mps: number) => `${Math.round(speedFromMps(mps, units))} ${speedUnitLabel(units)}`
@@ -124,6 +146,20 @@ export function ReplaySettings({ engine, scene, lap, view, lines, onLines, compa
           </label>)}
         </div>
         <p>{weather === 'auto' ? session : preview[weather]}</p>
+      </div>
+      <div className="replay-season">
+        <div className="replay-setting-title">Time of year
+          {season === 'auto' && day && <small>{dateLabel.format(new Date(day))}</small>}
+        </div>
+        <div className="replay-options-group" role="radiogroup" aria-label="Time of year" aria-describedby={id + '-season-info'}>
+          {SEASON_CHOICES.map(v => <label key={v} title={SEASON_TITLES[v]}>
+            <input type="radio" name={id + '-season'} value={v} checked={season === v} onChange={() => onSeason(v)} />
+            <SeasonIcon choice={v} /><span>{SEASON_NAMES[v]}</span>
+          </label>)}
+        </div>
+        <p id={id + '-season-info'}>{season === 'auto'
+          ? day ? `${SEASON_NAMES[look.season]} · ${SEASON_TITLES[look.season]}` : 'No lap date · Summer by default'
+          : SEASON_TITLES[season]}</p>
       </div>
       <div className="replay-graphics">
         <div className="replay-setting-title">Graphics

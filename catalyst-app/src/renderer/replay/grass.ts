@@ -150,6 +150,7 @@ const GRASS_BEGIN = /* glsl */`
   float h1 = h.x, h2 = h.y, h3 = h.z, h4 = h.w;
   // 4-14 cm: each clump its own height, taller in the lush patches.
   float tall = mix( 0.042, 0.09, h3 ) * mix( 0.72, 1.32, c1 ) * mix( 0.85, 1.15, patches ) * ( 0.3 + 0.7 * grow );
+  tall *= 1.0 - 0.37 * uSeason.z;
   float halfWidth = 0.5 * max( uDensity.z * mix( 0.7, 1.3, h4 ), min(0.026, pixelW) ) * ( 0.5 + 0.5 * grow );
   // Turned half its own way, half its clump's; and turned partly to face
   // the view, so a blade seen edge on never thins to nothing.

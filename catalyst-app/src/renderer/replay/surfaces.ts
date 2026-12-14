@@ -27,6 +27,8 @@ export const WORLD_UNIFORMS = {
   uFogFalloff: { value: 1 / 1500 },
   uFogBase: { value: 0 },
   uWet: { value: 0 },
+  /** Spring, fall, winter. Zero keeps the original summer materials. */
+  uSeason: { value: new THREE.Vector3() },
   uRain: { value: 0 },
   uCumulus: { value: 0 },
   cloudNoise: { value: null as THREE.Data3DTexture | null },
@@ -221,6 +223,7 @@ const VERTEX_MAIN = /* glsl */`
  * its tip (turfTip: yellow-green, drier with `dry`).
  */
 export const TURF = /* glsl */`
+uniform vec3 uSeason;
 const mat2 TURF_ROT = mat2( 0.7986, -0.6018, 0.6018, 0.7986 );
 const vec3 TURF_ROOT = vec3( 0.55, 0.57, 0.5 );
 vec3 turfTip( float dry ) { return mix( vec3( 1.26, 1.34, 1.0 ), vec3( 1.68, 1.42, 0.93 ), dry ); }
@@ -258,8 +261,22 @@ vec3 turfAlbedo( float luma, float straw, float clump, float dry ) {
   vec3 t = mix( vec3( 0.071, 0.113, 0.029 ), vec3( 0.034, 0.082, 0.03 ), smoothstep( 0.35, 0.72, clump ) );
   float sunBleached = 0.63 * smoothstep( 0.4, 0.83, dry ) + 0.22 * straw;
   t = mix(t, vec3(0.17, 0.142, 0.057), sunBleached);
+  // New shoots, patches of cured grass and finally dormant straw. Apply
+  // the same albedo at every distance, including the roots of 3D blades.
+  t = mix(t, vec3(0.054, 0.148, 0.036), uSeason.x * 0.72);
+  t = mix(t, vec3(0.174, 0.121, 0.045), uSeason.y * (0.24 + 0.55 * dry));
+  t = mix(t, vec3(0.206, 0.151, 0.092), uSeason.z * (0.75 + 0.23 * dry));
   luma *= mix(0.77, 1.14, smoothstep(0.22, 0.78, clump)) * (0.92 + 0.23 * sunBleached);
+  luma *= 1.0 + dot(uSeason, vec3(0.11, 0.035, 0.27));
   return t * luma / max( dot( t, vec3( 0.2126, 0.7152, 0.0722 ) ), 1e-4 );
+}
+// Keep roads, roofs, water and bare earth in the distant aerial photo.
+vec3 seasonalFields(vec3 c) {
+  float plants = smoothstep(0.006, 0.055, c.g - c.b) * smoothstep(-0.065, 0.0, c.g - c.r);
+  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(c, luma * vec3(0.63, 1.24, 0.34), 0.61 * plants * uSeason.x);
+  c = mix(c, luma * vec3(1.53, 0.94, 0.37), 0.71 * plants * uSeason.y);
+  return mix(c, luma * vec3(1.44, 1.16, 0.78), 0.91 * plants * uSeason.z);
 }
 `
 
@@ -509,7 +526,7 @@ const DETAIL = {
     float turf = worldGrassy;
     worldGrassy = apron * turf;
     vec3 soil = mix(vec3(0.135, 0.122, 0.087), worldTurf, 0.38 + 0.62 * turf);
-    diffuseColor.rgb = mix(worldPhoto, soil, 0.94 * apron);
+    diffuseColor.rgb = mix(seasonalFields(worldPhoto), soil, 0.94 * apron);
   #else
     diffuseColor.rgb = mix(worldPhoto, worldTurf, 0.94 * worldGrassy);
   #endif
@@ -632,8 +649,10 @@ function group(kind: SurfaceKind): 'road' | 'painted' | 'ground' | 'object' | nu
   return null
 }
 
+type FragmentPatch = (fragment: string, uniforms: THREE.WebGLProgramParametersWithUniforms['uniforms']) => string
+
 // Hooks applied before three resolves includes and unrolls loops.
-function patchShader(shader: THREE.WebGLProgramParametersWithUniforms, kind: SurfaceKind, extraFragment: ((fragment: string) => string) | undefined, detail: number) {
+function patchShader(shader: THREE.WebGLProgramParametersWithUniforms, kind: SurfaceKind, extraFragment: FragmentPatch | undefined, detail: number) {
   Object.assign(shader.uniforms, WORLD_UNIFORMS, WORLD_SHADOW_UNIFORMS)
   if (kind === 'ground') Object.assign(shader.uniforms, TURF_UNIFORMS)
 
@@ -679,7 +698,7 @@ function patchShader(shader: THREE.WebGLProgramParametersWithUniforms, kind: Sur
       #include <tonemapping_fragment>
     }`)
     .replace('#include <fog_fragment>', '')
-  shader.fragmentShader = extraFragment ? extraFragment(f) : f
+  shader.fragmentShader = extraFragment ? extraFragment(f, shader.uniforms) : f
 }
 
 export interface SurfaceOptions {
@@ -688,7 +707,10 @@ export interface SurfaceOptions {
 }
 
 /** Patches a world material (MeshStandardMaterial or MeshLambertMaterial) in place. */
-export function patchWorldMaterial(material: THREE.Material, kind: SurfaceKind, extraFragment?: (fragment: string) => string, cacheKey = '', options: SurfaceOptions = {}) {
+export function patchWorldMaterial(material: THREE.Material, kind: SurfaceKind, extraFragment?: FragmentPatch, cacheKey = '', options: SurfaceOptions = {}) {
+  if (kind === 'far' && !extraFragment) {
+    extraFragment = f => f.replace('#include <map_fragment>', '#include <map_fragment>\n diffuseColor.rgb = seasonalFields(diffuseColor.rgb);')
+  }
   const detail = Math.round((options.detail ?? 1) * 100) / 100
   material.onBeforeCompile = shader => patchShader(shader, kind, extraFragment, detail)
   material.customProgramCacheKey = () => `world:${kind}:${cacheKey}:${detail}`
