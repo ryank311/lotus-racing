@@ -237,12 +237,14 @@ export async function loadAcTrack(options: AcTrackOptions): Promise<AcTrack> {
         const index = mesh.geometry.getIndex()
         triangles += (index ? index.count : mesh.geometry.getAttribute('position').count) / 3
         const material = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.Material
-        // Blended overlays (racing groove, skid marks) draw after the opaque world.
-        if (material.transparent) mesh.renderOrder = 1
+        // Blended decals (racing groove, skid marks) draw over the road.
+        // Fences blend in the view but retain a cut-out shadow and reflections.
+        const overlay = material.transparent && !material.alphaTest
+        if (overlay) mesh.renderOrder = 1
         // Everything takes the sun's shadow; solid things above the ground cast it.
         const kind = material.userData.surfaceKind as SurfaceKind
         mesh.receiveShadow = true
-        mesh.castShadow = (kind === 'object' || kind === 'foliage') && !material.transparent && !mesh.userData?.drivable && !mesh.userData?.ground
+        mesh.castShadow = (kind === 'object' || kind === 'foliage') && !overlay && !mesh.userData?.drivable && !mesh.userData?.ground
       })
       gltf.scene.name = file
       group.add(gltf.scene)

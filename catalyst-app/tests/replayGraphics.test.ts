@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import * as THREE from 'three'
 import { circuit } from './fixtures/replayCircuit'
 import { cloudVolume } from '../src/renderer/replay/clouds'
+import { patchCutoutMaterial } from '../src/renderer/replay/foliage'
 import { lookFor, WEATHER_CHOICES } from '../src/renderer/replay/weather'
 import { mirrorView, rearViewsOf } from '../src/renderer/replay/reflections'
 import { CAR_LAYER, WORLD_LAYER } from '../src/renderer/replay/shadows'
@@ -13,6 +14,25 @@ import { buildTerrain, estimateTerrain, UNDER_ROAD_M } from '../src/renderer/rep
 import { LapPath } from '../src/renderer/replay/lapPath'
 import { TracksideCamera } from '../src/renderer/replay/trackside'
 import { normalizeRoute, REPLAY_CAMERAS } from '../src/renderer/routes'
+
+test('only masked wire blends, preserving solid fence posts, foliage and shadow cut-offs', () => {
+  const map = new THREE.Texture()
+  for (const name of ['CHAINFENCE02', 'FENCE MESH1', 'FENCEWIRES01', 'Catch_Net', 'wire-mesh']) {
+    const wire = new THREE.MeshStandardMaterial({ name, map, alphaTest: 0.35 })
+    patchCutoutMaterial(wire, 'object')
+    assert.ok(wire.transparent && !wire.alphaToCoverage && !wire.depthWrite && wire.depthTest, name)
+    assert.equal(wire.alphaTest, 0.35)
+    assert.equal(wire.userData.surfaceKind, 'object')
+  }
+  const post = new THREE.MeshStandardMaterial({ name: 'FENCE POST1', map })
+  const sign = new THREE.MeshStandardMaterial({ name: 'SIGN', map, alphaTest: 0.4 })
+  const tree = new THREE.MeshLambertMaterial({ name: 'FENCELINE TREES', map, alphaTest: 0.3 })
+  patchCutoutMaterial(post, 'object')
+  patchCutoutMaterial(sign, 'object')
+  patchCutoutMaterial(tree, 'foliage')
+  for (const m of [post, sign, tree]) assert.ok(!m.transparent && m.depthWrite, m.name)
+  assert.ok(tree.alphaToCoverage && sign.alphaToCoverage)
+})
 
 test('all public cameras survive URL normalization, including Trackside', () => {
   assert.ok(REPLAY_CAMERAS.includes('trackside'))

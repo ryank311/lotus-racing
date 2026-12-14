@@ -19,7 +19,7 @@
 // environment. The world shadow lookups in surfaces.ts are lifted towards
 // the sun to reduce self-shadowing by the other faces of the same tree.
 //
-// Edges. Alpha to coverage on a one-pixel edge, the alpha scaled back up by
+// Edges. Alpha to coverage on a one-pixel leaf edge, the alpha scaled back up by
 // the mip level so distant leaves keep their body (after Ben Golus,
 // "Anti-aliased Alpha Test", 2017). It needs a multisampled target: the
 // canvas (antialias) and the Garmin lens pass (4×) both are.
@@ -75,11 +75,26 @@ const FOLIAGE_WET = /* glsl */`
   diffuseColor.rgb *= 1.0 - 0.2 * uWet;
 `
 
+// In the distance one texture sample covers many holes in chain link.
+// Its filtered alpha already represents the fraction covered by wire. A
+// foliage boost followed by a cut-off turns a whole panel on or off at once.
+const WIRE = /fenc(?:e|ing)|chain[ _-]*link|wire[ _-]*mesh|catch[ _-]*net|railing/i
+
 /**
  * Sets up an alpha-tested world material (alpha to coverage, sides, foliage
  * light) and patches it with the world's shading (patchWorldMaterial).
  */
 export function patchCutoutMaterial(material: THREE.MeshLambertMaterial | THREE.MeshStandardMaterial, kind: SurfaceKind) {
+  if (kind === 'object' && material.alphaTest > 0 && material.map && WIRE.test(material.name + ' ' + material.map.name)) {
+    // Blend the original coverage even on single-sample targets (mirrors).
+    // Keep the model's alphaTest for three's separate shadow depth pass.
+    material.transparent = true
+    material.depthWrite = false
+    material.forceSinglePass = true
+    material.alphaToCoverage = false
+    patchWorldMaterial(material, kind, f => f.replace('#include <alphatest_fragment>', 'if (diffuseColor.a <= 0.0) discard;'), 'wire')
+    return
+  }
   material.alphaToCoverage = true
   if (kind !== 'foliage') {
     patchWorldMaterial(material, kind, f => f.replace('#include <alphatest_fragment>', CUTOUT_ALPHA), 'cutout')

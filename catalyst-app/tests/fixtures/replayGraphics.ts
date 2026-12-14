@@ -8,12 +8,61 @@ import { buildWorld, type TerrainData } from '../../src/renderer/replay/world'
 import { ensureDetailTextures, WORLD_UNIFORMS } from '../../src/renderer/replay/surfaces'
 import { PAVEMENT_UNIFORMS, VEHICLE_UNIFORMS } from '../../src/renderer/replay/reflections'
 import { CONTACT_UNIFORMS } from '../../src/renderer/replay/contact'
+import { patchCutoutMaterial } from '../../src/renderer/replay/foliage'
 
 function check(condition: unknown, why: string) {
   if (!condition) throw new Error(why)
 }
 
 const frame = () => new Promise(requestAnimationFrame)
+
+// Black wire on white. Vary the texture footprint through the mip chain
+// without changing the area measured. A threshold on the last mip would
+// give either a solid wall or a completely missing fence.
+function checkFence(renderer: THREE.WebGLRenderer) {
+  const size = 64
+  const texels = new Uint8Array(16 * 16 * 4)
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    if ((x + y) % 8 === 0 || (x - y + 3) % 8 === 0) texels[(y * 16 + x) * 4 + 3] = 255
+  }
+  const map = new THREE.DataTexture(texels, 16, 16)
+  map.wrapS = map.wrapT = THREE.RepeatWrapping
+  map.generateMipmaps = true
+  map.minFilter = THREE.LinearMipmapLinearFilter
+  map.needsUpdate = true
+  const material = new THREE.MeshStandardMaterial({ name: 'FENCE MESH1', alphaTest: 0.35, map })
+  patchCutoutMaterial(material, 'object')
+  const scene = new THREE.Scene()
+  scene.background = new THREE.Color(0xffffff)
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material)
+  scene.add(mesh)
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 2)
+  camera.position.z = 1
+  const pixels = new Uint8Array(size * size * 4)
+  const previous = renderer.getRenderTarget()
+  for (const samples of [0, 4]) {
+    const target = new THREE.WebGLRenderTarget(size, size, { samples })
+    try {
+      for (const repeat of [1, 4, 8, 16, 32, 64, 256, 1024]) {
+        map.repeat.setScalar(repeat)
+        renderer.setRenderTarget(target)
+        renderer.render(scene, camera)
+        renderer.setRenderTarget(previous)
+        renderer.readRenderTargetPixels(target, 0, 0, size, size, pixels)
+        let wire = 0
+        for (let i = 0; i < pixels.length; i += 4) wire += 255 - pixels[i]
+        const coverage = wire / (size * size * 255)
+        check(Math.abs(coverage - 0.25) < 0.03, `Fence coverage ${coverage} at ${repeat} repeats, ${samples} samples`)
+      }
+    } finally {
+      renderer.setRenderTarget(previous)
+      target.dispose()
+    }
+  }
+  mesh.geometry.dispose()
+  material.dispose()
+  map.dispose()
+}
 
 async function terrain(): Promise<TerrainData> {
   const tile = document.createElement('canvas')
@@ -56,6 +105,7 @@ export async function smoke() {
     return pixels
   }
   try {
+    checkFence(e.renderer)
     e.setGraphics('high')
     e.setLook(lookFor(scene, 'sunny'))
     const world = await buildWorld(track, await terrain(), lap, 4)
