@@ -565,8 +565,9 @@ export class ReplayEngine {
    * camera, compile every material and draw a couple of frames (which
    * uploads the textures), so the view fades in finished, without stalls.
    */
-  async prepare(): Promise<void> {
+  async prepare(onStep?: (label: string) => void): Promise<void> {
     if (this.disposed || this.lost) return
+    onStep?.('Preparing lighting and materials')
     this.placeCars()
     this.placeCamera(0)
     // Compile with the right sky and lighting, before the first render.
@@ -575,6 +576,7 @@ export class ReplayEngine {
     const bodies = [this.car.body, this.ghostCar.body]
     await this.warmScene(this.scene)
     if (this.disposed || this.lost) return
+    onStep?.('Rendering the first frames')
     // The bodies in the scene were compiled with it: they show in the frames that upload their textures.
     for (const rig of [this.car, this.ghostCar]) if (rig.warming && bodies.includes(rig.warming)) rig.warming = null
     this.invalidate(3)

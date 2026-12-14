@@ -5,7 +5,7 @@
 // car's inputs and the onboard video picture in picture.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { api, msToLap } from '../api'
+import { api, isRemote, msToLap, terrainGridBytes } from '../api'
 import { NavLink, useNavigation, useRoute } from '../navigation'
 import { REPLAY_CAMERAS as VIEWS, routeUrl, segment, type ReplayCamera as CameraView } from '../routes'
 import { useResource } from '../useResource'
@@ -14,13 +14,15 @@ import { SessionPicker } from '../components/SessionPicker'
 import { GhostPicker, type GhostCourse, type RivalChoice } from '../replay/GhostPicker'
 import { InlineLoadStatus } from '../components/Loading'
 import { SPEED_RAMP } from '../components/chartTheme'
-import { carModelFor, driverGhostParam, parseDriverGhostParam, presetFor, trackModelFor, type CarModel, type CarPreset, type ReplayDriverLap, type ReplayVehicle, type ReplayLap, type ReplayLapInfo, type ReplayLapRef, type ReplayScene } from '../../shared/replay'
+import { carModelFor, driverGhostParam, parseDriverGhostParam, presetFor, trackModelFor, type CarModel, type CarPreset, type ReplayDriverLap, type ReplayVehicle, type ReplayLap, type ReplayLapInfo, type ReplayLapRef, type ReplayScene, type TrackModel } from '../../shared/replay'
 import { speedFromMps, speedUnitLabel, tempFromC, tempUnitLabel, type UnitSystem } from '../../shared/units'
 import { ReplayEngine, type Alignment, type FrameState, type LaneWidth, type ReplayView } from '../replay/engine'
 import { formatOffset, scrubFraction } from '../replay/compare'
 import { LapPath } from '../replay/lapPath'
 import { buildModelWorld, buildWorld, type BuiltWorld, type TerrainData } from '../replay/world'
 import { trackModelLabel } from '../replay/acTrack'
+import { download, DownloadGroup, type Download } from '../replay/downloads'
+import { ReplayLoader, type LoaderStep } from '../replay/ReplayLoader'
 import { parseGlb } from '../replay/car'
 import { shortTrackName } from '../replay/geo'
 import { REPLAY_DEBUG } from '../replay/debug'
@@ -46,25 +48,28 @@ let terrainCache: { key: string; data: Omit<TerrainData, 'sample'> } | null = nu
 // Car models' bytes, by id, only until they are parsed: your car and another
 // driver's of the same model share a download while either is under way. A
 // later parse (another session, a rebuilt context) reads the browser's cache.
-const carModels = new Map<string, Promise<ArrayBuffer>>()
-async function parseCarModel(id: string) {
-  let bytes = carModels.get(id)
-  if (!bytes) carModels.set(id, bytes = api.getCarModel(id))
+const carModels = new Map<string, Download<ArrayBuffer>>()
+async function parseCarModel({ id, sizeBytes }: CarModel, group: DownloadGroup) {
+  let file = carModels.get(id)
+  if (!file) {
+    file = download(report => api.getCarModel(id, report), sizeBytes)
+    carModels.set(id, file)
+  }
   try {
-    return await parseGlb(await bytes)
+    return await parseGlb(await group.watch('car', file))
   } finally {
-    if (carModels.get(id) === bytes) carModels.delete(id)
+    if (carModels.get(id) === file) carModels.delete(id)
   }
 }
 // Track model files (the shared base and each layout's), by "id/file": one
 // download for the early fetch and the build that parses it, let go once
 // parsed (on every device: a rebuild or another layout reads the browser's
 // cache, the files being versioned and immutable).
-const trackFiles = new Map<string, Promise<ArrayBuffer>>()
+const trackFiles = new Map<string, Download<ArrayBuffer>>()
 // Debugging: what the caches above hold, MiB.
 if (REPLAY_DEBUG) Object.assign(window, { replayCaches: async () => {
   const mib = (bytes: number) => Math.round(bytes / 1048576 * 10) / 10
-  const sizes = (downloads: Iterable<Promise<ArrayBuffer>>) => Promise.all([...downloads].map(p => p.then(b => b.byteLength, () => 0)))
+  const sizes = (downloads: Iterable<Download<ArrayBuffer>>) => Promise.all([...downloads].map(f => f.data.then(b => b.byteLength, () => 0)))
   const [files, cars] = await Promise.all([sizes(trackFiles.values()), sizes(carModels.values())])
   return {
     trackFiles: mib(files.reduce((a, b) => a + b, 0)),
@@ -72,20 +77,24 @@ if (REPLAY_DEBUG) Object.assign(window, { replayCaches: async () => {
     terrain: mib((terrainCache?.data.grid.byteLength ?? 0) + (terrainCache?.data.image?.size ?? 0)),
   }
 } })
-function trackFile(id: string, file: string): Promise<ArrayBuffer> {
+function trackFile(model: TrackModel, file: string, group: DownloadGroup): Download<ArrayBuffer> {
+  const { id } = model
   const key = `${id}/${file}`
-  let bytes = trackFiles.get(key)
-  if (!bytes) {
+  let entry = trackFiles.get(key)
+  if (!entry) {
     if (![...trackFiles.keys()].some(k => k.startsWith(`${id}/`))) trackFiles.clear()
-    bytes = api.getTrackModelFile(id, file)
-    bytes.catch(() => trackFiles.delete(key))
-    trackFiles.set(key, bytes)
+    const size = model.files.find(f => f.name === file)?.sizeBytes
+    entry = download(report => api.getTrackModelFile(id, file, report), size)
+    const bytes = entry.data
+    bytes.catch(() => forgetTrackFile(key, bytes))
+    trackFiles.set(key, entry)
   }
-  return bytes
+  group.watch(file, entry)
+  return entry
 }
 /** Lets a track file go (parsed, or no longer wanted), unless another download has taken its place. */
 function forgetTrackFile(key: string, bytes: Promise<ArrayBuffer>) {
-  if (trackFiles.get(key) === bytes) trackFiles.delete(key)
+  if (trackFiles.get(key)?.data === bytes) trackFiles.delete(key)
 }
 
 
@@ -193,25 +202,36 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
   // Wait for the listing before building, so a model track is not built twice.
   const trackSource = !trackModels.data && !trackModels.error ? null : useTrackModel ? `${trackMatch!.model.id}:${trackMatch!.layout.files.join(',')}:${trackMatch!.model.updatedAt}` : 'public'
   const trackKey = scene && trackSource ? `${scene.track.meanLineGuid}|${trackSource}` : ''
+  const [downloads] = useState(() => ({
+    track: new DownloadGroup('Downloading track model'),
+    terrain: new DownloadGroup('Downloading terrain'),
+    car: new DownloadGroup('Downloading car model'),
+    rival: new DownloadGroup('Downloading rival car'),
+  }))
   // The model's files start downloading as soon as the layout is known, while
   // the lap and the terrain load (the build below takes the same downloads
   // through trackFile). When the layout changes first, the ones no build took
   // go once they have arrived (one asked for meanwhile still shares them).
   const prefetch = useTrackModel && engine ? trackSource : null
   useEffect(() => {
+    downloads.track.clear()
     if (!prefetch || !trackMatch) return
     const { model, layout } = trackMatch
     const files = model.footprint ? [...layout.files, model.footprint.file] : layout.files
-    const started = files.map(file => [`${model.id}/${file}`, trackFile(model.id, file)] as const)
+    // The cleanup lives for the entire replay. Keep only the counter's
+    // identity here so parsed models can release their large ArrayBuffers.
+    const started = files.map(file => [`${model.id}/${file}`, trackFile(model, file, downloads.track).progress] as const)
     return () => {
-      for (const [key, bytes] of started) {
-        const forget = () => forgetTrackFile(key, bytes)
-        bytes.then(forget, forget)
+      for (const [key, progress] of started) {
+        const file = trackFiles.get(key)
+        if (file?.progress !== progress) continue
+        const forget = () => forgetTrackFile(key, file.data)
+        file.data.then(forget, forget)
       }
     }
     // The source names the files (the model, its layout's files and its version).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefetch])
+  }, [prefetch, downloads])
   // The world is built once per track, as soon as a lap of it has loaded (the
   // public world's fallback road follows that lap's altitude). Choosing
   // another lap, which empties `lapData` while it loads, must not tear the
@@ -223,6 +243,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
   const trackDebug = useTrackDebug(engine, trackKey)
   const [worldAttempt, setWorldAttempt] = useState(0)
   useEffect(() => {
+    downloads.terrain.clear()
     if (!engine || !scene || !haveLap || !trackKey) return
     let cancelled = false
     const track = scene.track
@@ -241,10 +262,10 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
         })
         if (cancelled) return
         if (terrainCache?.key !== info.key) {
-          status('Downloading elevation and aerial photo')
+          status('Loading terrain')
           const [grid, image] = await Promise.all([
-            api.getTerrainGrid(info.key),
-            info.imagery ? api.getTerrainImage(info.key).catch(() => null) : Promise.resolve(null),
+            downloads.terrain.watch('grid', download(report => api.getTerrainGrid(info.key, report), terrainGridBytes(info.grid))),
+            info.imagery ? downloads.terrain.watch('image', download(report => api.getTerrainImage(info.key, report))).catch(() => null) : null,
           ])
           terrainCache = { key: info.key, data: { info, grid, image } }
         }
@@ -254,6 +275,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
         console.warn('[replay] terrain unavailable:', terrainError)
       }
       if (cancelled) return
+      downloads.terrain.clear()
       const maxAnisotropy = engine.renderer.capabilities.getMaxAnisotropy()
       // The track model when chosen; public data without one or when it fails.
       let modelError: string | null = null
@@ -269,18 +291,19 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
       }
       // The model's files this build takes, let go once it is done with them.
       const taken: Array<readonly [string, Promise<ArrayBuffer>]> = []
-      const getFile = (modelId: string, file: string) => {
-        const bytes = trackFile(modelId, file)
-        taken.push([`${modelId}/${file}`, bytes])
-        return bytes
-      }
       let built: BuiltWorld
       try {
         if (match) {
+          const getFile = (modelId: string, file: string) => {
+            const bytes = trackFile(match.model, file, downloads.track).data
+            taken.push([`${modelId}/${file}`, bytes])
+            return bytes
+          }
           try {
             built = await buildModelWorld(track, terrain, { model: match.model, layout: match.layout, getFile }, maxAnisotropy, status)
           } catch (error) {
             if (cancelled) return
+            downloads.track.clear()
             modelError = error instanceof Error ? error.message : String(error)
             console.warn('[replay] track model unusable, using public data:', error)
             built = await buildPublic()
@@ -300,7 +323,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
     return () => { cancelled = true }
     // The world depends on the layout only; a new lap reuses it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, trackKey, haveLap, worldAttempt])
+  }, [engine, trackKey, haveLap, worldAttempt, downloads])
 
   // ── Laps ───────────────────────────────────────────────────────────────
   const lapPath = useMemo(() => (lapData && world && scene ? new LapPath(lapData, world.frame, scene.track.totalDistM) : null), [lapData, world, scene])
@@ -354,7 +377,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
     setCarReady(false)
     setModelStatus(`Loading ${model.name}…`)
     void (async () => {
-      const root = await parseCarModel(model.id)
+      const root = await parseCarModel(model, downloads.car)
       if (cancelled) return
       engine.setCar(preset, root, model.fit)
       loadedModel.current = model.id
@@ -408,7 +431,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
     setRivalReady(null)
     setRivalStatus(`Loading ${rivalName}’s ${rivalModel.name}…`)
     void (async () => {
-      const root = await parseCarModel(rivalModel.id)
+      const root = await parseCarModel(rivalModel, downloads.rival)
       if (cancelled) return
       engine.setRival({ preset: rivalPreset, model: root, fit: rivalModel.fit, color: RIVAL_COLOR, name: rivalName })
       loadedRival.current = rivalModel.id
@@ -474,6 +497,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
   // car are all in and on the GPU; then it fades in. A new lap on the same
   // world and car does not bring it back.
   const [prepared, setPrepared] = useState<string | null>(null)
+  const [viewStep, setViewStep] = useState('Preparing the 3D view')
   useEffect(() => { setPrepared(null) }, [world])
   // Another driver's lap and car load with the rest (a failure does not hold the view: it shows a note).
   const rivalError = rivalRef ? rivalResource.error : null
@@ -482,22 +506,26 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
   useEffect(() => {
     if (!engine || !readyKey || prepared === readyKey) return
     let cancelled = false
-    void engine.prepare().then(() => { if (!cancelled) setPrepared(readyKey) })
+    void engine.prepare(step => { if (!cancelled) setViewStep(step) })
+      .then(() => { if (!cancelled) setPrepared(readyKey) })
     return () => { cancelled = true }
   }, [engine, readyKey, prepared])
   const ready = !!readyKey && prepared === readyKey
   const loaderSteps: LoaderStep[] = [
     { label: 'Session and lap', state: scene && lapData ? 'done' : 'active',
       detail: !scene ? 'Loading the session' : !lapData ? `Loading ${lapInfo?.label ?? 'the lap'}` : null },
-    { label: 'Track', state: world ? 'done' : scene && lapData ? 'active' : 'pending',
+    { label: 'Track', state: world ? 'done' : scene && (lapData || prefetch) ? 'active' : 'pending',
+      downloads: isRemote ? [downloads.track, downloads.terrain] : undefined,
       detail: world ? null : worldStatus.step || null,
-      note: worldStatus.building && !world ? 'The first visit downloads elevation and imagery for the whole circuit; it is kept for every later replay.' : null },
-    { label: 'Car', state: carReady ? 'done' : scene ? 'active' : 'pending', detail: carReady ? null : modelStatus || null },
+      note: worldStatus.building && !world ? 'The first visit saves elevation data and imagery for future replays of this circuit.' : null },
+    { label: 'Car', state: carReady ? 'done' : scene ? 'active' : 'pending', detail: carReady ? null : modelStatus || null,
+      downloads: isRemote && model ? [downloads.car] : undefined },
     ...(rivalRef ? [{
       label: `${rivalIdentity?.driver ?? rivalRef.driver}’s lap and car`, state: (rivalPending ? (scene ? 'active' : 'pending') : 'done') as LoaderStep['state'],
+      downloads: isRemote && rivalModel ? [downloads.rival] : undefined,
       detail: rivalError ? 'Not available' : !rivalData ? `Loading ${rivalRef.driver}’s L${rivalRef.lap + 1} from their workspace` : rivalStatus || null,
     }] : []),
-    { label: 'Getting the view ready', state: ready ? 'done' : readyKey ? 'active' : 'pending' },
+    { label: '3D view', detail: viewStep, state: ready ? 'done' : readyKey ? 'active' : 'pending' },
   ]
   const loaderTitle = scene ? [shortTrackName(scene.track.trackName), scene.track.configName].filter(Boolean).join(' · ') : 'Loading the replay'
   const showLoader = !error && !engineError && !(!id && catalogue.data && !sessions.length)
@@ -704,44 +732,6 @@ function PlayOverlay({ engine }: { engine: ReplayEngine }) {
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" /></svg>
     <span>{again ? 'Replay lap' : 'Play lap'}</span>
   </button>
-}
-
-interface LoaderStep { label: string; state: 'done' | 'active' | 'pending'; detail?: string | null; note?: string | null }
-
-/**
- * Covers the view while the replay loads: a ring filling as the steps
- * finish, and what each one is doing. When everything is ready it fades
- * out (the view fading in beneath it), then leaves the page.
- */
-function ReplayLoader({ active, title, subtitle, steps }: { active: boolean; title: string; subtitle: string | null; steps: LoaderStep[] }) {
-  const [shown, setShown] = useState(active)
-  useEffect(() => { if (active) setShown(true) }, [active])
-  if (!shown) return null
-  const done = steps.filter(s => s.state === 'done').length
-  const current = steps.find(s => s.state === 'active')
-  const R = 26, C = 2 * Math.PI * R
-  return <div className={`replay-loader${active ? '' : ' leaving'}`} role="status" aria-live="polite" aria-busy={active}
-    onTransitionEnd={event => { if (!active && event.target === event.currentTarget) setShown(false) }}>
-    <div className="replay-loader-card">
-      <svg className="replay-loader-ring" viewBox="0 0 64 64" aria-hidden="true">
-        <circle cx="32" cy="32" r={R} className="track" />
-        <circle cx="32" cy="32" r={R} className="fill" strokeDasharray={C} strokeDashoffset={C * (1 - done / steps.length)} />
-        <circle cx="32" cy="32" r={R} className="spin" strokeDasharray={`${C * 0.12} ${C}`} />
-      </svg>
-      <div className="replay-loader-title">
-        <strong>{title}</strong>
-        {subtitle && <span>{subtitle}</span>}
-      </div>
-      {current && <p className="replay-loader-current">{current.label}{current.detail ? ` · ${current.detail}` : ''}</p>}
-      <ol className="replay-loader-steps">
-        {steps.map(step => <li key={step.label} className={step.state}>
-          <i aria-hidden="true">{step.state === 'done' ? '✓' : ''}</i>
-          <span>{step.label}{step === current && step.detail ? <small>{step.detail}</small> : null}</span>
-        </li>)}
-      </ol>
-      {current?.note && <p className="replay-loader-note">{current.note}</p>}
-    </div>
-  </div>
 }
 
 type FullscreenDocument = Document &{ webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => void }

@@ -1,7 +1,8 @@
 // Renderer transport. Electron uses the preload bridge; browsers use the
 // server's JSON RPC + Server-Sent Events endpoints.
 
-import type { CatalystBridge, WorkerEvent } from '../shared/types'
+import type { CatalystBridge, DownloadProgress, WorkerEvent } from '../shared/types'
+import { withDownloadProgress } from './download'
 import type { UnitSystem } from '../shared/units'
 import type { LapFilter } from '../shared/coachingScope'
 import type { ComparisonRequest } from '../shared/comparison'
@@ -131,29 +132,34 @@ async function remoteTerrain(area: import('../shared/replay').GeoBox, onState?: 
   }
 }
 
-async function remoteTerrainGrid(key: string): Promise<Float32Array> {
+async function remoteTerrainGrid(key: string, onProgress?: DownloadProgress): Promise<Float32Array> {
   const response = await requestBinary(`/api/terrain/${encodeURIComponent(key)}/grid`)
-  return decodeTerrainGrid(await response.arrayBuffer())
+  return decodeTerrainGrid(await withDownloadProgress(response, onProgress).arrayBuffer())
 }
 
 // The grid travels as 16-bit steps between its min and max height (half the
 // bytes); NaN marks a hole. Header: 'CTG1', width, height, min, max.
+const GRID_HEADER_BYTES = 20
+export function terrainGridBytes(grid: import('../shared/replay').TerrainInfo['grid']): number {
+  return GRID_HEADER_BYTES + grid.width * grid.height * Uint16Array.BYTES_PER_ELEMENT
+}
+
 function decodeTerrainGrid(buffer: ArrayBuffer): Float32Array {
   const view = new DataView(buffer)
   const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3))
   if (magic !== 'CTG1') throw new Error('The terrain grid could not be read.')
   const width = view.getUint32(4, true), height = view.getUint32(8, true)
   const min = view.getFloat32(12, true), max = view.getFloat32(16, true)
-  const steps = new Uint16Array(buffer, 20, width * height)
+  const steps = new Uint16Array(buffer, GRID_HEADER_BYTES, width * height)
   const out = new Float32Array(width * height)
   const scale = (max - min) / 65534
   for (let i = 0; i < out.length; i++) out[i] = steps[i] === 65535 ? NaN : min + steps[i] * scale
   return out
 }
 
-async function remoteTerrainImage(key: string): Promise<Blob> {
+async function remoteTerrainImage(key: string, onProgress?: DownloadProgress): Promise<Blob> {
   const response = await requestBinary(`/api/terrain/${encodeURIComponent(key)}/image.jpg`)
-  return response.blob()
+  return withDownloadProgress(response, onProgress).blob()
 }
 
 async function remoteSampleTerrain(key: string, latLon: Float64Array): Promise<Float32Array> {
@@ -182,10 +188,10 @@ async function remoteTrackModels(): Promise<import('../shared/replay').TrackMode
   return models
 }
 
-async function remoteTrackModelFile(id: string, file: string): Promise<ArrayBuffer> {
+async function remoteTrackModelFile(id: string, file: string, onProgress?: DownloadProgress): Promise<ArrayBuffer> {
   const version = trackFileVersions.get(`${id}/${file}`)
   const response = await requestBinary(`/api/track-models/${encodeURIComponent(id)}/${encodeURIComponent(file)}${version ? `?v=${version}` : ''}`)
-  return response.arrayBuffer()
+  return withDownloadProgress(response, onProgress).arrayBuffer()
 }
 
 // Car model files too: the version of each from the last listing, in the URL.
@@ -198,10 +204,10 @@ async function remoteCarModels(): Promise<import('../shared/replay').CarModel[]>
   return models
 }
 
-async function remoteCarModel(id: string): Promise<ArrayBuffer> {
+async function remoteCarModel(id: string, onProgress?: DownloadProgress): Promise<ArrayBuffer> {
   const version = carModelVersions.get(id)
   const response = await requestBinary(`/api/car-models/${encodeURIComponent(id)}.glb${version ? `?v=${version}` : ''}`)
-  return response.arrayBuffer()
+  return withDownloadProgress(response, onProgress).arrayBuffer()
 }
 
 // Car models go up in chunks like videos, then the server checks the GLB.
@@ -361,11 +367,11 @@ const remoteBridge: CatalystBridge = {
   getReplayDriverLap: (sceneGuid, ref, units) => rpc('replay:driverLap', sceneGuid, { ...ref, units }),
   getReplayCoaching: guid => rpc('replay:coaching', guid),
   getTerrain: (area, onState) => remoteTerrain(area, onState),
-  getTerrainGrid: key => remoteTerrainGrid(key),
-  getTerrainImage: key => remoteTerrainImage(key),
+  getTerrainGrid: remoteTerrainGrid,
+  getTerrainImage: remoteTerrainImage,
   sampleTerrain: (key, latLon) => remoteSampleTerrain(key, latLon),
   listCarModels: () => remoteCarModels(),
-  getCarModel: id => remoteCarModel(id),
+  getCarModel: remoteCarModel,
   uploadCarModel: (file, meta, onProgress) => uploadCarModel(file, meta, onProgress),
   updateCarModel: async (id, patch) => (await requestJson(`/api/car-models/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(patch),
@@ -375,7 +381,7 @@ const remoteBridge: CatalystBridge = {
   })).models ?? [],
   deleteCarModel: async id => { await requestJson(`/api/car-models/${encodeURIComponent(id)}`, { method: 'DELETE' }) },
   listTrackModels: () => remoteTrackModels(),
-  getTrackModelFile: (id, file) => remoteTrackModelFile(id, file),
+  getTrackModelFile: remoteTrackModelFile,
 }
 
 export const api: CatalystBridge = isRemote ? remoteBridge : window.catalyst

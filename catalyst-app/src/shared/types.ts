@@ -9,6 +9,9 @@ import type { CatalystPlan, CatalystPlanEntry } from './catalystVideo.js'
 import type { CarModel, GeoBox, ReplayDriverLap, ReplayDriverLapRef, ReplayLap, ReplayLapInfo, ReplayLapRef, ReplayScene, TerrainInfo, TrackModel } from './replay.js'
 import type { ReplayCoaching } from './replayCoaching.js'
 
+/** Browser downloads report decoded file bytes. The length may be unknown for compressed responses. */
+export type DownloadProgress = (received: number, length?: number) => void
+
 export interface VideoImportOptions {
   // Attach to this session only; otherwise the best match is found.
   sessionGuid?: string | null
@@ -542,14 +545,14 @@ export interface CatalystBridge {
   // and can take a while); onState reports 'building' while it waits.
   getTerrain(area: GeoBox, onState?: (state: 'building' | 'ready') => void): Promise<TerrainInfo>
   // TerrainInfo.grid: metres, row-major, north row first.
-  getTerrainGrid(key: string): Promise<Float32Array>
+  getTerrainGrid(key: string, onProgress?: DownloadProgress): Promise<Float32Array>
   // The aerial image (JPEG). A Blob, not a URL, so the renderer's CSP allows it.
-  getTerrainImage(key: string): Promise<Blob>
+  getTerrainImage(key: string, onProgress?: DownloadProgress): Promise<Blob>
   // [lat, lon, lat, lon…] → heights from the fine (~1 m) DEM; NaN outside it.
   sampleTerrain(key: string, latLon: Float64Array): Promise<Float32Array>
   listCarModels(): Promise<CarModel[]>
   // The .glb bytes.
-  getCarModel(id: string): Promise<ArrayBuffer>
+  getCarModel(id: string, onProgress?: DownloadProgress): Promise<ArrayBuffer>
   uploadCarModel(
     file: File,
     meta: { name: string; attribution: string | null; matches: string[] },
@@ -564,7 +567,7 @@ export interface CatalystBridge {
   // Track models (3D tracks copied into the shared track-models folder).
   listTrackModels(): Promise<TrackModel[]>
   // One of a model's files (a .glb, its footprint .png).
-  getTrackModelFile(id: string, file: string): Promise<ArrayBuffer>
+  getTrackModelFile(id: string, file: string, onProgress?: DownloadProgress): Promise<ArrayBuffer>
 }
 
 declare global {

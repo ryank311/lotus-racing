@@ -226,8 +226,10 @@ export async function loadAcTrack(options: AcTrackOptions): Promise<AcTrack> {
   const fpBuffer = model.footprint ? getFile(model.id, model.footprint.file).catch(() => null) : Promise.resolve(null)
   try {
     for (const [i, file] of layout.files.entries()) {
-      onStep?.(`Loading the track model (${i + 1}/${layout.files.length})`)
-      const gltf = await parseGltf(loader, await buffers[i], textureMax.track)
+      onStep?.('Loading the track model')
+      const bytes = await buffers[i]
+      onStep?.(`Decoding track model (${i + 1} of ${layout.files.length})`)
+      const gltf = await parseGltf(loader, bytes, textureMax.track)
       gltf.scene.traverse(object => {
         const mesh = object as THREE.Mesh
         if (!mesh.isMesh) return

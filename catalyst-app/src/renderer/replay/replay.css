@@ -335,47 +335,62 @@
    all ready, then the cover fades out and the view fades in beneath it. */
 .replay-loader {
   position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 16px;
+  overflow: hidden; container-type: size;
   background: radial-gradient(ellipse at 50% 38%, #1b2128, #0b0d10 72%);
   transition: opacity .7s ease;
 }
 .replay-loader.leaving { opacity: 0; pointer-events: none; }
 /* The transport waits for the view. */
 .replay-player.waiting .replay-transport { opacity: .4; pointer-events: none; transition: opacity .5s; }
-.replay-loader-card { display: grid; justify-items: center; gap: 14px; width: min(340px, 100%); text-align: center; }
-.replay-loader-ring { width: 64px; height: 64px; transform: rotate(-90deg); overflow: visible; }
-.replay-loader-ring circle { fill: none; stroke-width: 3; }
-.replay-loader-ring .track { stroke: var(--border-strong); }
-.replay-loader-ring .fill { stroke: var(--signal); stroke-linecap: round; transition: stroke-dashoffset .45s ease; }
-.replay-loader-ring .spin { stroke: var(--text); stroke-linecap: round; opacity: .55; transform-origin: 32px 32px; animation: replay-loader-spin 1.1s linear infinite; }
-.replay-loader.leaving .replay-loader-ring .spin { animation-play-state: paused; opacity: 0; transition: opacity .3s; }
-@keyframes replay-loader-spin { to { transform: rotate(360deg); } }
-.replay-loader-title { display: grid; gap: 3px; }
-.replay-loader-title strong { font: 600 16px/1.3 var(--font-body); color: var(--text); }
-.replay-loader-title span { font: 11px var(--font-mono); letter-spacing: .06em; color: var(--text-dim); }
-.replay-loader-steps { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; width: 100%; text-align: left; }
-.replay-loader-steps li { display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: start; gap: 10px; font: 12px/1.4 var(--font-mono); color: var(--text-mute); transition: color .3s; }
+.replay-loader-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; width: min(420px, 100%); }
+.replay-loader-title { display: grid; gap: 4px; text-align: center; overflow-wrap: anywhere; }
+.replay-loader-title strong { font: 600 20px/1.3 var(--font-body); color: var(--text); }
+.replay-loader-title span { font: 12px var(--font-mono); letter-spacing: .06em; color: var(--text-dim); }
+.replay-loader-job { display: grid; gap: 10px; grid-template-rows: auto 7px minmax(17px, auto); }
+.replay-loader-current, .replay-loader-bytes { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 10px; }
+.replay-loader-current { align-items: center; min-height: 28px; font: 500 15px/1.3 var(--font-body); color: var(--text); overflow-wrap: anywhere; }
+.replay-loader-current strong { font: 600 24px/1 var(--font-mono); color: var(--signal); white-space: nowrap; }
+.replay-loader-bar { background: var(--border-strong); height: 7px; border-radius: 4px; overflow: hidden; }
+.replay-loader-bar i { display: block; height: 100%; background: var(--signal); transform-origin: left; transition: transform .18s linear; }
+.replay-loader-bar:not([aria-valuenow]) i { width: 33%; animation: replay-loading 1.7s ease-in-out infinite; }
+@keyframes replay-loading { from { transform: translateX(-100%); } to { transform: translateX(310%); } }
+.replay-loader.leaving .replay-loader-bar i { width: 100%; animation: none; transform: none; }
+.replay-loader-bytes { flex-wrap: wrap; color: var(--text-dim); font: 12px/1.4 var(--font-mono); }
+.replay-loader-steps {
+  list-style: none; margin: 0; padding: 0; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px;
+}
+.replay-loader-steps li {
+  display: flex; align-items: center; gap: 7px; font: 12px/1.4 var(--font-mono); color: var(--text-dim); overflow-wrap: anywhere;
+}
 .replay-loader-steps li i {
-  display: grid; place-items: center; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%;
+  display: grid; place-items: center; width: 15px; height: 15px; flex: none; border-radius: 50%;
   border: 1.5px solid var(--border-strong); font: normal 700 10px/1 var(--font-mono); color: var(--bg, #0b0d10);
 }
 .replay-loader-steps li.active { color: var(--text); }
-.replay-loader-steps li.active i { border-color: var(--signal); border-top-color: transparent; animation: replay-loader-spin .9s linear infinite; }
-.replay-loader-steps li.done { color: var(--text-dim); }
+.replay-loader-steps li.active i { border-color: var(--signal); }
+.replay-loader-steps li.active i::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--signal); }
 .replay-loader-steps li.done i { background: var(--signal); border-color: var(--signal); }
-.replay-loader-steps small { display: block; margin-top: 2px; font-size: 11px; color: var(--text-dim); overflow-wrap: anywhere; }
-.replay-loader-note { margin: 0; font: 11px/1.5 var(--font-body); color: var(--text-dim); }
+.replay-loader-note { margin: 0; text-align: center; font: 12px/1.5 var(--font-body); color: var(--text-dim); }
 @media (prefers-reduced-motion: reduce) {
-  .replay-loader, .replay-loader-ring .fill { transition: none; }
-  .replay-loader-ring .spin, .replay-loader-steps li.active i { animation: none; }
+  .replay-loader, .replay-loader-bar i { transition: none; }
+  .replay-loader-bar:not([aria-valuenow]) i { animation: none; width: 100%; opacity: .45; }
 }
-/* The step list on wide stages; on phones (a short view) the current step only. */
-.replay-loader { overflow: hidden; }
-.replay-loader-current { display: none; margin: 0; font: 11px/1.4 var(--font-mono); color: var(--text-dim); }
-@media (max-width: 800px) {
-  .replay-loader-card { gap: 8px; }
-  .replay-loader-ring { width: 44px; height: 44px; }
+/* Use the stage dimensions: the 16:9 camera can be short even on a wide page. */
+@container (max-height: 300px) or (max-width: 410px) {
+  .replay-loader-card { gap: 14px; }
+  .replay-loader-title strong { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .replay-loader-title span, .replay-loader-bytes { font-size: 11px; }
+  .replay-loader-current { min-height: 22px; font-size: 13px; }
+  .replay-loader-current strong { font-size: 19px; }
+  .replay-loader-job { gap: 7px; }
   .replay-loader-steps, .replay-loader-note { display: none; }
-  .replay-loader-current { display: block; }
+}
+@container (max-height: 140px) {
+  .replay-loader-title span { display: none; }
+  .replay-loader-card { gap: 8px; }
+}
+@container (max-height: 105px) {
+  .replay-loader-title { display: none; }
 }
 
 /* Track debug (TrackDebugPanel.tsx): the panel, and its readout over the view. */
