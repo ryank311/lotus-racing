@@ -3,6 +3,7 @@
 
 import type { CatalystBridge, DownloadProgress, WorkerEvent } from '../shared/types'
 import { withDownloadProgress } from './download'
+import { ModelCache } from './modelCache'
 import type { UnitSystem } from '../shared/units'
 import type { LapFilter } from '../shared/coachingScope'
 import type { ComparisonRequest } from '../shared/comparison'
@@ -177,37 +178,38 @@ async function remoteSampleTerrain(key: string, latLon: Float64Array): Promise<F
   return out
 }
 
-// Track model files carry their version in the URL (from the last listing),
-// so the browser keeps them until the file changes on the server.
-const trackFileVersions = new Map<string, string>()
+// Always ask the server which files are current. Only the versioned binaries
+// are shared across visits, between layouts, and with the Garage.
+const modelCache = new ModelCache(remoteBaseUrl, requestBinary)
+const trackPath = (id: string, file: string) => `/api/track-models/${encodeURIComponent(id)}/${encodeURIComponent(file)}`
+const carPath = (id: string) => `/api/car-models/${encodeURIComponent(id)}.glb`
+export const trackFileKey = (id: string, file: string) => modelCache.key(trackPath(id, file))
+export const carFileKey = (id: string) => modelCache.key(carPath(id))
 
 async function remoteTrackModels(): Promise<import('../shared/replay').TrackModel[]> {
-  const payload = await requestJson('/api/track-models')
+  const payload = await requestJson('/api/track-models', { cache: 'no-store' })
   const models: Array<import('../shared/replay').TrackModel & { versions?: Record<string, string> }> = payload.models ?? []
-  for (const model of models) for (const [file, version] of Object.entries(model.versions ?? {})) trackFileVersions.set(`${model.id}/${file}`, version)
+  modelCache.setListing('/api/track-models/', models.flatMap(model => model.files.map(file => ({
+    path: trackPath(model.id, file.name), version: model.versions?.[file.name], sizeBytes: file.sizeBytes,
+  }))))
   return models
 }
 
 async function remoteTrackModelFile(id: string, file: string, onProgress?: DownloadProgress): Promise<ArrayBuffer> {
-  const version = trackFileVersions.get(`${id}/${file}`)
-  const response = await requestBinary(`/api/track-models/${encodeURIComponent(id)}/${encodeURIComponent(file)}${version ? `?v=${version}` : ''}`)
-  return withDownloadProgress(response, onProgress).arrayBuffer()
+  return modelCache.read(trackPath(id, file), onProgress)
 }
 
-// Car model files too: the version of each from the last listing, in the URL.
-const carModelVersions = new Map<string, string>()
-
 async function remoteCarModels(): Promise<import('../shared/replay').CarModel[]> {
-  const payload = await requestJson('/api/car-models')
+  const payload = await requestJson('/api/car-models', { cache: 'no-store' })
   const models: Array<import('../shared/replay').CarModel & { version?: string }> = payload.models ?? []
-  for (const model of models) if (model.version) carModelVersions.set(model.id, model.version)
+  modelCache.setListing('/api/car-models/', models.map(model => ({
+    path: carPath(model.id), version: model.version, sizeBytes: model.sizeBytes,
+  })))
   return models
 }
 
 async function remoteCarModel(id: string, onProgress?: DownloadProgress): Promise<ArrayBuffer> {
-  const version = carModelVersions.get(id)
-  const response = await requestBinary(`/api/car-models/${encodeURIComponent(id)}.glb${version ? `?v=${version}` : ''}`)
-  return withDownloadProgress(response, onProgress).arrayBuffer()
+  return modelCache.read(carPath(id), onProgress)
 }
 
 // Car models go up in chunks like videos, then the server checks the GLB.
@@ -398,6 +400,7 @@ export function loginToServer(username: string): Promise<{ username: string }> {
 export function logoutFromServer(): Promise<void> {
   eventSource?.close()
   eventSource = null
+  modelCache.clearListing()
   return requestJson('/api/logout', { method: 'POST', body: '{}' })
 }
 

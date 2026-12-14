@@ -50,6 +50,7 @@ export function ReplayLoader({ active, title, subtitle, steps }: { active: boole
   const download = useDownload(active, steps)
   if (!shown) return null
   const current = steps.find(s => s.state === 'active')
+  const cached = steps.flatMap(s => s.downloads ?? []).map(group => group.cachedAsset).filter(Boolean)
   const label = !active ? 'Replay ready' : download?.label ?? current?.detail ?? current?.label ?? 'Preparing replay'
   const fraction = download?.total ? download.received / download.total : null
   const percent = fraction === null ? undefined : Math.min(99, Math.floor(fraction * 100))
@@ -72,10 +73,10 @@ export function ReplayLoader({ active, title, subtitle, steps }: { active: boole
           aria-valuetext={percent != null ? `${percent}%, ${amount}` : amount ?? undefined}>
           <i style={fraction != null ? { transform: `scaleX(${fraction})` } : undefined} />
         </div>
-        {download && <div className="replay-loader-bytes">
+        {download ? <div className="replay-loader-bytes">
           <span>{amount}</span>
           <span>{estimate(download)}</span>
-        </div>}
+        </div> : cached.length > 0 && <div className="replay-loader-bytes">Loaded from cache · {cached.join(' + ')}</div>}
       </div>
       <ol className="replay-loader-steps">
         {steps.map(step => <li key={step.label} className={step.state} aria-label={`${step.label}, ${step.state}`}>

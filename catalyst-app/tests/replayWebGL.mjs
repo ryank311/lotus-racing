@@ -31,7 +31,13 @@ try {
                 window.onunhandledrejection = event => report(event.reason)
                 console.error = (...args) => report(args.join(' '))
               </script>
-              <script type="module">import { smoke } from './replayGraphics.ts'; await smoke(); await report()</script>`)
+              <script type="module">
+                import { smoke } from './replayGraphics.ts'
+                import { checkModelCache } from './replayModelCache.ts'
+                await checkModelCache()
+                await smoke()
+                await report()
+              </script>`)
           } else if (req.method === 'POST' && req.url === '/result') {
             let error = ''
             req.setEncoding('utf8')

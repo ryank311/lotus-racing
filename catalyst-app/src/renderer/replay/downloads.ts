@@ -1,8 +1,9 @@
-import type { DownloadProgress } from '../../shared/types'
+import type { DownloadProgress, DownloadSource } from '../../shared/types'
 
 interface FileProgress {
   received: number
   length?: number
+  source: DownloadSource
   lastByteAt: number
   done: boolean
 }
@@ -14,9 +15,10 @@ export interface Download<T> {
 
 /** The download and its counter are shared by the early fetch and the scene builder. */
 export function download<T>(read: (report: DownloadProgress) => Promise<T>, length?: number): Download<T> {
-  const progress: FileProgress = { received: 0, length, lastByteAt: performance.now(), done: false }
-  const data = read((received, size) => {
-    if (received > progress.received) progress.lastByteAt = performance.now()
+  const progress: FileProgress = { received: 0, length, source: 'network', lastByteAt: performance.now(), done: false }
+  const data = read((received, size, source = 'network') => {
+    if (source !== progress.source || received > progress.received) progress.lastByteAt = performance.now()
+    progress.source = source
     progress.received = received
     progress.length = size ?? progress.length
   }).finally(() => { progress.done = true })
@@ -37,7 +39,11 @@ export class DownloadGroup {
   private files = new Map<string, FileProgress>()
   private samples: { time: number; bytes: number; active: number }[] = []
 
-  constructor(readonly label: string) {}
+  constructor(readonly label: string, private readonly asset?: string) {}
+
+  get cachedAsset() {
+    return this.files.size && [...this.files.values()].every(f => f.source === 'cache') ? this.asset : undefined
+  }
 
   clear() {
     this.files.clear()
@@ -55,6 +61,10 @@ export class DownloadGroup {
     let received = 0, length = 0, lastByteAt = 0, active = 0
     let known = true
     for (const file of this.files.values()) {
+      // Wait for lookups to settle so a local base doesn't count toward the
+      // percentage or inflate the estimated speed of a new layout.
+      if (file.source === 'checking') return null
+      if (file.source === 'cache') continue
       received += file.received
       lastByteAt = Math.max(lastByteAt, file.lastByteAt)
       if (file.done) length += file.received

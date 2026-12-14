@@ -58,6 +58,23 @@ test('a layout counts each shared download once, weighted by bytes, even after a
   assert.equal(group.sample(), null, 'leave the download phase as soon as the files arrive')
 })
 
+test('cached files never show a download or count toward a changed layout’s progress', () => {
+  const track = new DownloadGroup('Downloading track', 'track')
+  const base = pending(90), layout = pending(10)
+  base.report(0, 90, 'checking')
+  track.watch('base', base.file)
+  assert.equal(track.sample(), null)
+  base.report(90, 90, 'cache')
+  assert.equal(track.cachedAsset, 'track')
+  assert.equal(track.sample(), null)
+  track.watch('layout', layout.file)
+  layout.report(5, 10, 'network')
+  assert.equal(track.cachedAsset, undefined)
+  assert.deepEqual(track.sample(), { label: 'Downloading track', received: 5, total: 10, secondsLeft: null, waiting: 0 })
+  base.resolve()
+  layout.resolve()
+})
+
 test('missing and stale sizes do not produce misleading percentages, failures and retries are isolated', async () => {
   const group = new DownloadGroup('Terrain')
   const first = pending()

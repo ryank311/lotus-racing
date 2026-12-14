@@ -548,6 +548,21 @@ revalidates (`ETag`). Desktop: `<data dir>/track-models/`, over IPC.
 Draco and meshopt are not supported; `KHR_mesh_quantization`, WebP and
 KTX2 (`KHR_texture_basisu`, from the compression step below) textures are.
 
+#### Browser model cache
+
+3D Replay and the Garage share a browser cache for track models, track
+footprints and cars. Each visit checks the signed-in library listings. A
+file's version comes from its size and modification time on the server.
+Changing the Full Course layout, for example, keeps the shared VIR base
+and other layouts. Updating a car's fit leaves its model file unchanged.
+
+The web app reads Cache Storage directly on HTTPS and localhost. It saves
+complete, versioned files and removes obsolete entries when the listing
+changes. The loader counts only missing files toward download progress.
+Even on a cache hit, the browser decodes the model and prepares the 3D view.
+Clearing site data or browser eviction can cause a new download. If storage
+is unavailable or full, playback still works through the normal HTTP cache.
+
 #### Compressing models (offline)
 
 The NAS never compresses a model itself (beyond the track gzip copy above,
@@ -584,7 +599,7 @@ memory) with the textures it left alone:
 - The trade: textures stay near lossless (PSNR mostly 40–70 dB) and need a
   quarter of the GPU memory, but UASTC downloads larger than the WebP/PNG
   it replaces (VIR's files 27 → 94 MB brotli; the cars about the same).
-  Each version downloads once (it is cached for a year).
+  The browser can reuse each version across visits.
 
 Then replace the originals on the NAS with all three files of each model,
 keeping their times (`cp -p`; `mv` keeps them too). Stage them in

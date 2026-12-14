@@ -5,7 +5,7 @@
 // car's inputs and the onboard video picture in picture.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { api, isRemote, msToLap, terrainGridBytes } from '../api'
+import { api, carFileKey, isRemote, msToLap, terrainGridBytes, trackFileKey } from '../api'
 import { NavLink, useNavigation, useRoute } from '../navigation'
 import { REPLAY_CAMERAS as VIEWS, routeUrl, segment, type ReplayCamera as CameraView } from '../routes'
 import { useResource } from '../useResource'
@@ -43,23 +43,24 @@ const lapValue = (ref: ReplayLapRef) => `${ref.sessionGuid}:${ref.lap}`
 // The last terrain stays in memory while the app is open, so changing laps,
 // layouts of the same circuit or sessions does not refetch it.
 let terrainCache: { key: string; data: Omit<TerrainData, 'sample'> } | null = null
-// Car models' bytes, by id, only until they are parsed: your car and another
+// Car models' bytes, by file version, only until parsed: your car and another
 // driver's of the same model share a download while either is under way. A
 // later parse (another session, a rebuilt context) reads the browser's cache.
 const carModels = new Map<string, Download<ArrayBuffer>>()
 async function parseCarModel({ id, sizeBytes }: CarModel, group: DownloadGroup) {
-  let file = carModels.get(id)
+  const key = carFileKey(id)
+  let file = carModels.get(key)
   if (!file) {
     file = download(report => api.getCarModel(id, report), sizeBytes)
-    carModels.set(id, file)
+    carModels.set(key, file)
   }
   try {
     return await parseGlb(await group.watch('car', file))
   } finally {
-    if (carModels.get(id) === file) carModels.delete(id)
+    if (carModels.get(key) === file) carModels.delete(key)
   }
 }
-// Track model files (the shared base and each layout's), by "id/file": one
+// Track model files (the shared base and each layout's), by file version: one
 // download for the early fetch and the build that parses it, let go once
 // parsed (on every device: a rebuild or another layout reads the browser's
 // cache, the files being versioned and immutable).
@@ -77,10 +78,11 @@ if (REPLAY_DEBUG) Object.assign(window, { replayCaches: async () => {
 } })
 function trackFile(model: TrackModel, file: string, group: DownloadGroup): Download<ArrayBuffer> {
   const { id } = model
-  const key = `${id}/${file}`
+  const key = trackFileKey(id, file)
   let entry = trackFiles.get(key)
   if (!entry) {
-    if (![...trackFiles.keys()].some(k => k.startsWith(`${id}/`))) trackFiles.clear()
+    const prefix = trackFileKey(id, '')
+    if (![...trackFiles.keys()].some(k => k.startsWith(prefix))) trackFiles.clear()
     const size = model.files.find(f => f.name === file)?.sizeBytes
     entry = download(report => api.getTrackModelFile(id, file, report), size)
     const bytes = entry.data
@@ -201,24 +203,25 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
   const trackSource = !trackModels.data && !trackModels.error ? null : useTrackModel ? `${trackMatch!.model.id}:${trackMatch!.layout.files.join(',')}:${trackMatch!.model.updatedAt}` : 'public'
   const trackKey = scene && trackSource ? `${scene.track.meanLineGuid}|${trackSource}` : ''
   const [downloads] = useState(() => ({
-    track: new DownloadGroup('Downloading track model'),
+    track: new DownloadGroup('Downloading track model', 'track'),
     terrain: new DownloadGroup('Downloading terrain'),
-    car: new DownloadGroup('Downloading car model'),
-    rival: new DownloadGroup('Downloading rival car'),
+    car: new DownloadGroup('Downloading car model', 'car'),
+    rival: new DownloadGroup('Downloading rival car', 'rival car'),
   }))
   // The model's files start downloading as soon as the layout is known, while
   // the lap and the terrain load (the build below takes the same downloads
   // through trackFile). When the layout changes first, the ones no build took
   // go once they have arrived (one asked for meanwhile still shares them).
-  const prefetch = useTrackModel && engine ? trackSource : null
+  const files = trackMatch ? [...trackMatch.layout.files] : []
+  if (trackMatch?.model.footprint) files.push(trackMatch.model.footprint.file)
+  const prefetch = trackMatch && engine ? files.map(file => trackFileKey(trackMatch.model.id, file)).join(',') : null
   useEffect(() => {
     downloads.track.clear()
     if (!prefetch || !trackMatch) return
-    const { model, layout } = trackMatch
-    const files = model.footprint ? [...layout.files, model.footprint.file] : layout.files
+    const { model } = trackMatch
     // The cleanup lives for the entire replay. Keep only the counter's
     // identity here so parsed models can release their large ArrayBuffers.
-    const started = files.map(file => [`${model.id}/${file}`, trackFile(model, file, downloads.track).progress] as const)
+    const started = files.map(file => [trackFileKey(model.id, file), trackFile(model, file, downloads.track).progress] as const)
     return () => {
       for (const [key, progress] of started) {
         const file = trackFiles.get(key)
@@ -294,7 +297,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
         if (match) {
           const getFile = (modelId: string, file: string) => {
             const bytes = trackFile(match.model, file, downloads.track).data
-            taken.push([`${modelId}/${file}`, bytes])
+            taken.push([trackFileKey(modelId, file), bytes])
             return bytes
           }
           try {
@@ -309,7 +312,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
           }
         } else built = await buildPublic()
       } finally {
-        // Parsed (or given up on): no copy of the files is kept, on any device.
+        // Release the in-memory copy. Later loads can still use Cache Storage.
         for (const [key, bytes] of taken) forgetTrackFile(key, bytes)
       }
       if (cancelled) { built.dispose(); return }
@@ -321,7 +324,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
     return () => { cancelled = true }
     // The world depends on the layout only; a new lap reuses it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, trackKey, haveLap, worldAttempt, downloads])
+  }, [engine, trackKey, prefetch, haveLap, worldAttempt, downloads])
 
   // ── Laps ───────────────────────────────────────────────────────────────
   const lapPath = useMemo(() => (lapData && world && scene ? new LapPath(lapData, world.frame, scene.track.totalDistM) : null), [lapData, world, scene])
@@ -366,6 +369,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
   const vehicleKey = scene?.vehicle.key ?? null
   const preset = useMemo(() => presetFor(vehicleKey), [vehicleKey])
   const model = carModelFor(models, vehicleKey)
+  const modelKey = model ? carFileKey(model.id) : null
   const [modelStatus, setModelStatus] = useState<string>('')
   // The car is in the scene (its model, or the placeholder after a failure).
   const [carReady, setCarReady] = useState(false)
@@ -393,7 +397,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
     return () => { cancelled = true }
     // Refits go through setFit; only a new model reloads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, model?.id, preset, !!scene])
+  }, [engine, modelKey, preset, !!scene])
   // A fit saved in the Garage meanwhile (the list reloads): refit in place.
   const fitKey = model ? JSON.stringify(model.fit) : ''
   useEffect(() => {
@@ -422,7 +426,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
   const [rivalReady, setRivalReady] = useState<string | null>(null)
   const loadedRival = useRef<string | null>(null)
   const rivalName = rivalIdentity?.driver ?? null
-  const rivalCarKey = rivalName ? `${rivalName}|${rivalModel?.id ?? 'placeholder'}|${rivalPreset.name}` : null
+  const rivalCarKey = rivalName ? `${rivalName}|${rivalModel ? carFileKey(rivalModel.id) : 'placeholder'}|${rivalPreset.name}` : null
   useEffect(() => {
     if (!engine) return
     loadedRival.current = null
@@ -504,7 +508,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
   // Another driver's lap and car load with the rest (a failure does not hold the view: it shows a note).
   const rivalError = rivalRef ? rivalResource.error : null
   const rivalPending = !!rivalRef && !rivalError && !(rivalData && rivalCarKey && rivalReady === rivalCarKey)
-  const readyKey = engine && world && lapPath && carReady && !rivalPending ? `${trackKey}|${model?.id ?? 'placeholder'}|${rivalRef ? rivalReady ?? 'failed' : 'none'}` : null
+  const readyKey = engine && world && lapPath && carReady && !rivalPending ? `${trackKey}|${modelKey ?? 'placeholder'}|${rivalRef ? rivalReady ?? 'failed' : 'none'}` : null
   useEffect(() => {
     if (!engine || !readyKey || prepared === readyKey) return
     let cancelled = false

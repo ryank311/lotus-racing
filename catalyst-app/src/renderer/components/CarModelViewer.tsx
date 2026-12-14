@@ -4,7 +4,7 @@
 // the Garmin camera marked; it can look through either one.
 
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
+import { api, carFileKey } from '../api'
 import type { CarModelFit, CarPreset } from '../../shared/replay'
 import { parseGlb } from '../replay/car'
 import { configureKtx2 } from '../replay/ktx2'
@@ -18,11 +18,12 @@ const VIEWS: Array<[CarView, string]> = [['orbit', 'Orbit'], ['eye', 'Driver’s
 // The last few models' bytes, so switching between them does not refetch.
 const bytes = new Map<string, Promise<ArrayBuffer>>()
 function modelBytes(id: string): Promise<ArrayBuffer> {
-  let pending = bytes.get(id)
+  const key = carFileKey(id)
+  let pending = bytes.get(key)
   if (!pending) {
     pending = api.getCarModel(id)
-    pending.catch(() => bytes.delete(id))
-    bytes.set(id, pending)
+    pending.catch(() => { if (bytes.get(key) === pending) bytes.delete(key) })
+    bytes.set(key, pending)
     while (bytes.size > 3) bytes.delete(bytes.keys().next().value!)
   }
   return pending
@@ -70,6 +71,7 @@ export default function CarModelViewer({ model, preset, presetIsCar, fit, view, 
 
   // A new model (or vehicle) reloads; a new fit refits in place, below.
   const modelId = model?.id ?? null
+  const modelKey = modelId ? carFileKey(modelId) : null
   useEffect(() => {
     if (!studio) return
     setLoadError(null)
@@ -89,7 +91,7 @@ export default function CarModelViewer({ model, preset, presetIsCar, fit, view, 
     })
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studio, modelId, preset])
+  }, [studio, modelKey, preset])
 
   const fitKey = fit ? JSON.stringify(fit) : ''
   useEffect(() => { studio?.setFit(latestFit.current, modelId) }, [studio, fitKey, modelId])

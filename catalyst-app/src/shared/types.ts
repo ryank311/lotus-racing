@@ -9,8 +9,9 @@ import type { CatalystPlan, CatalystPlanEntry } from './catalystVideo.js'
 import type { CarModel, GeoBox, ReplayDriverLap, ReplayDriverLapRef, ReplayLap, ReplayLapInfo, ReplayLapRef, ReplayScene, TerrainInfo, TrackModel } from './replay.js'
 import type { ReplayCoaching } from './replayCoaching.js'
 
+export type DownloadSource = 'checking' | 'cache' | 'network'
 /** Browser downloads report decoded file bytes. The length may be unknown for compressed responses. */
-export type DownloadProgress = (received: number, length?: number) => void
+export type DownloadProgress = (received: number, length?: number, source?: DownloadSource) => void
 
 export interface VideoImportOptions {
   // Attach to this session only; otherwise the best match is found.
