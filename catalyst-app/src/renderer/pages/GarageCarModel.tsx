@@ -1,5 +1,5 @@
 // The Garage's 3D model panel for one car: which model of the shared
-// library the replay draws for it (or none: the placeholder shape), a 3D
+// library the replay draws for it (or a generic coupe), a 3D
 // viewer of it fitted exactly as the replay fits it, the fit itself (yaw,
 // length, position, the driver's eye and the Garmin camera), and the
 // library: upload, rename, credit and delete. The viewer (three.js) loads
@@ -84,7 +84,7 @@ export function CarModelPanel({ vehicleKey: key, vehicleName, models, onModels, 
 
   if (!key) {
     return <div className="garage-car3d">
-      <p className="garage-car3d-note">Garmin has no make or model for this car, so it cannot be given a 3D model. The replay draws the placeholder shape.</p>
+      <p className="garage-car3d-note">Garmin has no make or model for this car, so it cannot be given a 3D model. The replay shows a generic coupe.</p>
     </div>
   }
 
@@ -104,7 +104,7 @@ export function CarModelPanel({ vehicleKey: key, vehicleName, models, onModels, 
         <p className="garage-car3d-note">Used for every {key} on this server.</p>
         <div className="garage-model-options" role="radiogroup" aria-labelledby="garage-model-choice" aria-busy={!!choosing}>
           <ModelOption name="carModel" value="none" checked={chosen === 'none'} disabled={!!choosing} onChoose={() => void choose(null)}
-            title="None (placeholder shape)" meta={`A plain shape at the ${preset.name}’s size`} />
+            title="None (generic coupe)" meta={`A track car at the ${preset.name}’s size`} />
           {models.map(model => <LibraryModel key={model.id} model={model} vehicleKey={key} checked={chosen === model.id} disabled={!!choosing}
             onChoose={() => void choose(model.id)} onModels={onModels} onError={setError} />)}
         </div>
@@ -146,7 +146,7 @@ export function CarModelPanel({ vehicleKey: key, vehicleName, models, onModels, 
         </div>
         <p className="garage-car3d-note">Left is the driver’s left; forward is towards the nose. Changes show in the viewer at once and reach the replay when saved.</p>
       </section> : <section className="garage-car3d-section">
-        <p className="garage-car3d-note">The replay draws a plain shape at the {preset.name}’s real size ({preset.lengthM.toFixed(2)} × {preset.widthM.toFixed(2)} × {preset.heightM.toFixed(2)} m). Choose or upload a model of the car to fit it.</p>
+        <p className="garage-car3d-note">The replay shows a generic coupe at the {preset.name}’s real size ({preset.lengthM.toFixed(2)} × {preset.widthM.toFixed(2)} × {preset.heightM.toFixed(2)} m). Choose or upload a model of the car to fit it.</p>
       </section>}
 
       {error && <p className="garage-car3d-error" role="alert">{error}</p>}

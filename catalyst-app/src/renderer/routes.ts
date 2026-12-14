@@ -56,10 +56,14 @@ const enums: Record<string, [string[], string]> = {
   dir: [['asc', 'desc'], 'desc'], laps: [['top10', 'top5', 'top3', 'session-best', 'top3-session'], 'top10'],
   view: [['charts', 'map'], 'charts'], follow: [['0', '1'], '1'],
 }
+// The Replay selector and keyboard use this order. Debug cameras are local.
+export const REPLAY_CAMERAS = ['chase', 'driver', 'garmin', 'both', 'trackside'] as const
+export type ReplayCamera = typeof REPLAY_CAMERAS[number]
+
 // Pages that give a shared param name other values.
 const pageEnums: Partial<Record<Page, Record<string, [string[], string]>>> = {
   // No default to drop: chasing is the default alone, both cars racing another driver (Replay.tsx).
-  replay: { view: [['chase', 'driver', 'garmin', 'both'], ''] },
+  replay: { view: [[...REPLAY_CAMERAS], ''] },
   // A selected car's panel: its 3D model (the default) or its context files.
   garage: { tab: [['model', 'files'], 'model'] },
 }

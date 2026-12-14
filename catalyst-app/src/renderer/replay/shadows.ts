@@ -13,8 +13,8 @@
 // material lights with them or pays for them: their maps are drawn by a
 // pass of their own (render()) and read only by the world's shaders
 // (surfaces.ts, WORLD_SHADOW_UNIFORMS), which multiply the car's shadow by
-// the world's, region where it reaches and far beyond. Other materials (the
-// car) see the car map only.
+// the world's, region where it reaches and far beyond. Cars use these
+// shaders too, so the body passes in and out of trackside shadows.
 
 import * as THREE from 'three'
 
@@ -104,6 +104,9 @@ export class SunShadows {
       light.castShadow = true
       light.shadow.camera.near = 1
     }
+    // The car and wet road reflection cameras also need the sun.
+    this.near.layers.enable(WORLD_LAYER)
+    this.near.layers.enable(CAR_LAYER)
     parent.add(this.near, this.near.target)
     // The world maps' lights: on a layer only their own pass's camera draws.
     for (const light of [this.region, this.far]) {
@@ -276,12 +279,20 @@ export class SunShadows {
     hand(this.far, u.uFarMap, u.uFarMatrix, u.uFarShadow, u.uFarNormalBias)
   }
 
-  dispose() {
+  releaseMaps() {
     for (const light of [this.near, this.region, this.far]) {
       light.shadow.dispose()
-      light.removeFromParent(); light.target.removeFromParent()
+      light.shadow.map = light.shadow.mapPass = null
     }
     WORLD_SHADOW_UNIFORMS.uRegionMap.value = WORLD_SHADOW_UNIFORMS.uFarMap.value = null
     this.passTarget.dispose()
+    this.refresh()
+  }
+
+  dispose() {
+    this.releaseMaps()
+    for (const light of [this.near, this.region, this.far]) {
+      light.removeFromParent(); light.target.removeFromParent()
+    }
   }
 }

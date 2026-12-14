@@ -10,6 +10,7 @@ function mimeType(filePath: string): string {
     case '.json': return 'application/json; charset=utf-8'
     case '.svg': return 'image/svg+xml'
     case '.png': return 'image/png'
+    case '.webp': return 'image/webp'
     case '.ico': return 'image/x-icon'
     case '.woff2': return 'font/woff2'
     case '.wasm': return 'application/wasm'

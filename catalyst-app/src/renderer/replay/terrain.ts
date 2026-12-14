@@ -1,10 +1,9 @@
-// The terrain: a mesh from the USGS 3DEP grid with the NAIP photo draped
-// over it, pressed down under the road so it never pokes through, with a
-// skirt down to a wide ground plane past its edge.
+// A mesh from the USGS 3DEP grid or, offline, the lap's elevations.
+// It is pressed down under the road with a skirt to the distant ground.
 
 import * as THREE from 'three'
 import type { TerrainInfo } from '../../shared/replay'
-import { localX, localZ, type LocalFrame } from './geo'
+import { latAt, localX, localZ, lonAt, type LocalFrame } from './geo'
 import { SHOULDER_M, type RoadModel, type SurfacePoint } from './road'
 import { fitSize, replayProfile, shrinkBitmap } from './budget'
 
@@ -12,6 +11,52 @@ import { fitSize, replayProfile, shrinkBitmap } from './budget'
 const MAX_VERTICES = 2_100_000
 /** Terrain under the road sits this far below the road surface. */
 export const UNDER_ROAD_M = 0.12
+
+export type TerrainRaster = Pick<TerrainInfo, 'area' | 'grid'>
+
+/**
+ * When there is no survey, extend the lap's elevations out into the
+ * surroundings. Inverse-distance weights produce a continuous hillside
+ * between sections of track at different heights. Do this on a coarse
+ * grid, then subdivide so buildTerrain can fit the shoulders as usual.
+ * Neither the road heights nor the recorded lap are changed.
+ */
+export function estimateTerrain(road: RoadModel, frame: LocalFrame): { info: TerrainRaster; grid: Float32Array } {
+  const pad = 360
+  const x0 = Math.min(...road.cx) - pad, z0 = Math.min(...road.cz) - pad
+  const spanX = Math.max(...road.cx) + pad - x0, spanZ = Math.max(...road.cz) + pad - z0
+  // At most 97² estimates from 640 samples, even on a very long course.
+  const pitch = Math.max(32, Math.max(spanX, spanZ) / 96)
+  const nx = Math.ceil(spanX / pitch), nz = Math.ceil(spanZ / pitch)
+  const stride = Math.max(1, Math.ceil(road.n / 640))
+  const coarse = new Float32Array((nx + 1) * (nz + 1))
+  let minM = Infinity, maxM = -Infinity
+  for (let r = 0; r <= nz; r++) for (let c = 0; c <= nx; c++) {
+    const x = x0 + c * pitch, z = z0 + r * pitch
+    let sum = 0, weights = 0
+    for (let s = 0; s < road.n; s += stride) {
+      const d2 = (road.cx[s] - x) ** 2 + (road.cz[s] - z) ** 2
+      const weight = 1 / (d2 + 20 ** 2) ** 2
+      sum += weight * road.centreHeight(s)
+      weights += weight
+    }
+    const h = frame.baseM + sum / weights
+    coarse[r * (nx + 1) + c] = h
+    minM = Math.min(minM, h)
+    maxM = Math.max(maxM, h)
+  }
+  const subdiv = 8, width = nx * subdiv + 1, height = nz * subdiv + 1
+  const grid = new Float32Array(width * height)
+  const { lerp } = THREE.MathUtils
+  for (let r = 0; r < height; r++) for (let c = 0; c < width; c++) {
+    const i = Math.min(nx - 1, Math.floor(c / subdiv)), j = Math.min(nz - 1, Math.floor(r / subdiv))
+    const u = c / subdiv - i, v = r / subdiv - j
+    const a = j * (nx + 1) + i, b = a + nx + 1
+    grid[r * width + c] = lerp(lerp(coarse[a], coarse[a + 1], u), lerp(coarse[b], coarse[b + 1], u), v)
+  }
+  const area = { west: lonAt(frame, x0), north: latAt(frame, z0), east: lonAt(frame, x0 + nx * pitch), south: latAt(frame, z0 + nz * pitch) }
+  return { info: { area, grid: { width, height, minM, maxM } }, grid }
+}
 
 export interface TerrainMesh {
   mesh: THREE.Group
@@ -31,7 +76,7 @@ export function averageColor(pixels: ImageData | null): THREE.Color {
   return new THREE.Color().setRGB(r / count / 255, g / count / 255, b / count / 255, THREE.SRGBColorSpace)
 }
 
-export function buildTerrain(info: TerrainInfo, grid: Float32Array, frame: LocalFrame, road: RoadModel, texture: THREE.Texture | null): TerrainMesh {
+export function buildTerrain(info: TerrainRaster, grid: Float32Array, frame: LocalFrame, road: RoadModel, texture: THREE.Texture | null): TerrainMesh {
   const { width: W, height: H } = info.grid
   const step = Math.max(1, Math.ceil(Math.sqrt(W * H / MAX_VERTICES)))
   const cols = Math.floor((W - 1) / step) + 1, rows = Math.floor((H - 1) / step) + 1
@@ -135,7 +180,10 @@ export function buildTerrain(info: TerrainInfo, grid: Float32Array, frame: Local
   normals.copy(whole.getAttribute('normal') as THREE.BufferAttribute)
   whole.dispose()
 
-  const material = new THREE.MeshLambertMaterial({ map: texture, color: texture ? new THREE.Color(1.3, 1.3, 1.3) : 0x56653f, side: THREE.DoubleSide })
+  const material = new THREE.MeshLambertMaterial({ map: texture, color: texture ? 0xffffff : 0x56653f, side: THREE.DoubleSide })
+  // A dry field in public aerial imagery is often beige. The imported
+  // track's more saturated ground map uses a different vegetation mask.
+  if (texture) material.defines = { ...material.defines, AERIAL_TERRAIN: 1 }
   const group = new THREE.Group()
   group.name = 'terrain'
   const tile = (index: number[], name: string) => {
@@ -172,7 +220,7 @@ export function buildTerrain(info: TerrainInfo, grid: Float32Array, frame: Local
   return { mesh: group, material, edgeY, spacingM }
 }
 
-/** The wide ground past the terrain's edge (and the whole ground without terrain). */
+/** The wide ground past the terrain's edge. */
 export function buildGround(y: number, color: THREE.Color): THREE.Mesh {
   const geometry = new THREE.PlaneGeometry(60_000, 60_000)
   geometry.rotateX(-Math.PI / 2)

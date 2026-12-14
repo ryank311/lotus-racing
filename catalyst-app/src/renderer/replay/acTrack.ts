@@ -320,7 +320,9 @@ function worldMaterial(material: THREE.Material, maxAnisotropy: number, textures
     name: m.name, color: m.color?.clone() ?? new THREE.Color(1, 1, 1), map: m.map ?? null, normalMap: m.normalMap ?? null,
     side: m.side, transparent: m.transparent, opacity: m.opacity, alphaTest: m.alphaTest, depthWrite: m.depthWrite,
   }
-  const out: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = kind === 'foliage'
+  // Use the same diffuse response on turf and blades. A smooth specular
+  // lobe at grazing angles would light only the gaps between the blades.
+  const out: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = kind === 'foliage' || kind === 'ground'
     ? new THREE.MeshLambertMaterial(common)
     : new THREE.MeshStandardMaterial({ ...common, roughness: ROUGHNESS[kind], metalness: 0 })
   if (m.normalScale && out.normalMap) out.normalScale.copy(m.normalScale)

@@ -1,19 +1,19 @@
 // Builds the replay's world for a track: the road on lidar heights with the
 // terrain and aerial photo around it, or, without terrain, the road on the
-// lap's own GNSS altitude over a flat ground.
+// lap's own GNSS altitude with estimated surroundings.
 
 import * as THREE from 'three'
 import type { ReplayLap, ReplayTrack, TerrainInfo, TrackModel, TrackModelLayout } from '../../shared/replay'
 import { gridHeight, makeFrame, type LocalFrame } from './geo'
-import { RoadModel, SHOULDER_M, LAT } from './road'
-import { buildEdgeLines, buildKerbs, buildRoadSurface, buildStartLine } from './roadMesh'
-import { averageColor, buildGround, buildTerrain, loadImagery } from './terrain'
+import { RoadModel, LAT } from './road'
+import { buildEdgeLines, buildKerbs, buildRoadSurface, buildShoulders, buildStartLine } from './roadMesh'
+import { averageColor, buildGround, buildTerrain, estimateTerrain, loadImagery } from './terrain'
 import { fitEdgesToImage, type EdgeStats } from './edges'
 import { disposeObject } from './car'
 import { buildTrees } from './trees'
 import { interp, unwrapDistance } from './lapPath'
 import type { ReplayWorld } from './engine'
-import { buildFarField, loadAcTrack } from './acTrack'
+import { AcSurface, buildFarField, loadAcTrack } from './acTrack'
 import { patchWorldMaterial, type SurfaceKind } from './surfaces'
 import { TrackEdges } from './align'
 import { releaseWhenUploaded, replayProfile } from './budget'
@@ -36,7 +36,7 @@ export interface BuiltWorld extends ReplayWorld {
 const HORIZON = new THREE.Color(0xc4d2de)
 // The public world's meshes by name, to the shading they take.
 const PUBLIC_KINDS: Record<string, SurfaceKind> = {
-  'terrain-tile': 'far', 'terrain-skirt': 'far', ground: 'far', verge: 'ground', road: 'road',
+  'terrain-tile': 'ground', 'terrain-skirt': 'ground', ground: 'far', verge: 'ground', road: 'road',
   'edge-lines': 'paint', kerbs: 'kerb', 'start-finish': 'paint', tree: 'foliage',
 }
 
@@ -50,10 +50,10 @@ export async function buildWorld(track: ReplayTrack, terrain: TerrainData | null
   let trees = 0
   const textures: THREE.Texture[] = []
 
+  let pixels: ImageData | null = null
+  let texture: THREE.Texture | null = null
   if (terrain) {
     const { info, grid } = terrain
-    let pixels: ImageData | null = null
-    let texture: THREE.Texture | null = null
     if (terrain.image) {
       onStep?.('Draping the aerial photo')
       try {
@@ -74,15 +74,6 @@ export async function buildWorld(track: ReplayTrack, terrain: TerrainData | null
     const finite = Array.from(fine).filter(Number.isFinite).sort((a, b) => a - b)
     frame.baseM = Math.round(finite.length ? finite[finite.length >> 1] : info.grid.minM)
     road.setHeights(fine, frame.baseM, (s, k) => gridHeight(grid, raster, points[(s * LAT + k) * 2], points[(s * LAT + k) * 2 + 1]) - frame.baseM)
-    onStep?.('Shaping the terrain')
-    const built = buildTerrain(info, grid, frame, road, texture)
-    group.add(built.mesh)
-    const groundColor = averageColor(pixels).lerp(HORIZON, 0.15)
-    group.add(buildGround(built.edgeY, groundColor))
-    if (pixels) {
-      const forest = buildTrees(road, pixels, info, grid, frame)
-      if (forest) { group.add(forest.mesh); trees = forest.count }
-    }
   } else {
     // No terrain: the road follows the lap's GNSS altitude, smoothed.
     const dist = unwrapDistance(lap.dist, track.totalDistM)
@@ -92,16 +83,41 @@ export async function buildWorld(track: ReplayTrack, terrain: TerrainData | null
     frame.baseM = sorted.length ? sorted[sorted.length >> 1] : 0
     const heights = Array.from(road.dist, d => interp(dist, alt, d) - frame.baseM)
     road.setFlatHeights(heights)
-    const lowest = Math.min(...heights)
-    group.add(buildGround(lowest - 1.5, new THREE.Color(0x56653f)))
-    group.add(buildVerge(road))
-    note = 'Terrain unavailable: the road follows the lap’s GPS altitude over flat ground.'
+    note = 'Terrain unavailable. Ground estimated from the lap’s GPS altitude.'
   }
 
-  group.add(buildRoadSurface(road, maxAnisotropy))
+  onStep?.('Shaping the terrain')
+  const { info, grid } = terrain ?? estimateTerrain(road, frame)
+  const built = buildTerrain(info, grid, frame, road, texture)
+  group.add(built.mesh)
+  group.add(buildShoulders(road, texture ? { map: texture, frame, area: info.area } : undefined))
+  group.add(buildGround(built.edgeY, averageColor(pixels).lerp(HORIZON, 0.15)))
+  if (pixels || !terrain) {
+    const forest = await buildTrees(road, pixels, info, grid, frame)
+    if (forest) {
+      group.add(forest.mesh)
+      trees = forest.count
+      if (!terrain) note += ' Distant trees are illustrative.'
+    }
+  }
+
+  group.add(buildRoadSurface(road))
   group.add(buildEdgeLines(road))
-  const kerbs = buildKerbs(road, track.corners)
-  if (kerbs) group.add(kerbs)
+  const kerbs = buildKerbs(road, track.corners, track.trackName)
+  // The tyres, racing lines and coaching marks all sample the same
+  // triangles. Limit the area of the lookup table on long open courses.
+  let surface: ReplayWorld['surface']
+  if (kerbs) {
+    group.add(kerbs)
+    kerbs.geometry.computeBoundingBox()
+    const span = kerbs.geometry.boundingBox!.getSize(new THREE.Vector3())
+    const ridges = AcSurface.fromObject(kerbs, /^kerbs$/, Math.max(4, span.x / 1024, span.z / 1024))
+    surface = (x, z, refY) => {
+      const h = ridges.heightAt(x, z, refY)
+      // Ignore the underside of the bevel and kerbs on an overpass.
+      return h > refY && h < refY + 0.25 ? h : NaN
+    }
+  }
   group.add(buildStartLine(road))
 
   // The same sun, sky, haze and wet surface as a track model (surfaces.ts),
@@ -122,7 +138,7 @@ export async function buildWorld(track: ReplayTrack, terrain: TerrainData | null
   // A constrained device keeps no CPU copy of what is on the GPU (budget.ts).
   if (replayProfile().lean) releaseWhenUploaded(group, true)
   return {
-    group, road, frame, edges, note, trees, shadowBounds,
+    group, road, frame, edges, note, trees, shadowBounds, surface,
     // The laps line up with the road as drawn: its edges in the photo, else Garmin's line ± half the width.
     trackEdges: TrackEdges.fromRoad(road),
     horizon: HORIZON.clone(),
@@ -226,31 +242,4 @@ export async function buildModelWorld(track: ReplayTrack, terrain: TerrainData |
       }
     },
   }
-}
-
-/** Without terrain: grass either side of the road, sloping down to the ground. */
-function buildVerge(road: RoadModel): THREE.Mesh {
-  const rows = road.closed ? road.n + 1 : road.n
-  const offsets = (s: number) => [-road.right[s] - 40, -road.right[s] - SHOULDER_M, road.left[s] + SHOULDER_M, road.left[s] + 40]
-  const pos = new Float32Array(rows * 4 * 3)
-  for (let row = 0; row < rows; row++) {
-    const s = row % road.n
-    offsets(s).forEach((o, k) => {
-      const [x, z] = road.pointAt(s, o)
-      const y = road.heightAcross(s, o) - (k === 0 || k === 3 ? 1.2 : 0.12)
-      pos.set([x, y, z], (row * 4 + k) * 3)
-    })
-  }
-  const index: number[] = []
-  for (let row = 0; row < rows - 1; row++) for (const k of [0, 1, 2]) {
-    const a = row * 4 + k, b = a + 1, c = a + 4, d = c + 1
-    index.push(a, b, c, b, d, c)
-  }
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-  geometry.setIndex(index)
-  geometry.computeVertexNormals()
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: 0x5b6b3f, side: THREE.DoubleSide }))
-  mesh.name = 'verge'
-  return mesh
 }

@@ -1,4 +1,4 @@
-// Grass on a track model's turf: a dense field of blades around the camera
+// Grass on modelled and generated tracks: a dense field of blades around the camera
 // in the ground's own colours, over the turf's carpet of short grass
 // (surfaces.ts turfCarpet), swaying in the session's wind and thinning into
 // the turf's shading at its edge. After Ghost of Tsushima's grass (blades
@@ -25,6 +25,7 @@
 
 import * as THREE from 'three'
 import { patchWorldMaterial, TURF, TURF_UNIFORMS, WORLD_UNIFORMS } from './surfaces'
+import { CONTACT, CONTACT_UNIFORMS } from './contact'
 import { bladeLayout, fieldRadius, GRASS_QUALITY, GrassTiles, MIN_PIXELS, tierCapacities, type BladeShape, type GrassQuality, type TileMask } from './grassTiles'
 
 export { GRASS_QUALITY, type GrassQuality }
@@ -49,8 +50,13 @@ varying float vY;
 varying vec2 vUv;
 ${TURF}
 void main() {
-  vec2 gate = turfGate( texture2D( map, vUv, 1.6 ).rgb * color );
-  float luma = dot( texture2D( map, vUv, 3.2 ).rgb * color, vec3( 0.2126, 0.7152, 0.0722 ) );
+  #ifdef TURF_MAP
+    vec2 gate = turfGate( texture2D( map, vUv, 1.6 ).rgb * color );
+    float luma = turfLuma( texture2D( map, vUv, 3.2 ).rgb * color );
+  #else
+    vec2 gate = vec2(1.0, 0.0);
+    float luma = turfLuma(color);
+  #endif
   gl_FragColor = vec4( vY - baseY, gate.x, luma, gate.y );
 }
 `
@@ -143,8 +149,8 @@ const GRASS_BEGIN = /* glsl */`
   vec4 h = grassHash4( tile * 1.618 + inTile * 23.7 );
   float h1 = h.x, h2 = h.y, h3 = h.z, h4 = h.w;
   // 4-14 cm: each clump its own height, taller in the lush patches.
-  float tall = mix( 0.045, 0.1, h3 ) * mix( 0.8, 1.25, c1 ) * mix( 0.85, 1.15, patches ) * ( 0.3 + 0.7 * grow );
-  float halfWidth = 0.5 * max( uDensity.z * mix( 0.7, 1.3, h4 ), pixelW ) * ( 0.5 + 0.5 * grow );
+  float tall = mix( 0.042, 0.09, h3 ) * mix( 0.72, 1.32, c1 ) * mix( 0.85, 1.15, patches ) * ( 0.3 + 0.7 * grow );
+  float halfWidth = 0.5 * max( uDensity.z * mix( 0.7, 1.3, h4 ), min(0.026, pixelW) ) * ( 0.5 + 0.5 * grow );
   // Turned half its own way, half its clump's; and turned partly to face
   // the view, so a blade seen edge on never thins to nothing.
   float c2 = ( tuftA.a + tuftB.a ) * 5.0;
@@ -167,15 +173,23 @@ const GRASS_BEGIN = /* glsl */`
   float s = ( t - coarse.x ) / max( coarse.y - coarse.x, 1e-3 );
   vec3 along = mix( grassCurve( t, bend, tall, sag ), mix( grassCurve( coarse.x, bend, tall, sag ), grassCurve( coarse.y, bend, tall, sag ), s ), morph );
   float width = mix( grassWidth( t ), mix( grassWidth( coarse.x ), grassWidth( coarse.y ), s ), morph );
+  // Flatten the turf beneath the tyres and keep it in the car's shade.
+  float lightAtRoot = carContact(rootW);
+  along.y *= smoothstep(0.02, 0.22, lightAtRoot);
   vec3 transformed = rootW + along + vec3( across.x, 0.0, across.y ) * position.x * halfWidth * width;
   // Colour: the ground's own turf there (surfaces.ts), each clump and blade
   // its own shade; dark at the root, yellow-green towards the tip, some tips dry.
   vec3 turf = turfAlbedo( ground.b, ground.a, textureLod( uMacro, TURF_ROT * root * 0.07, 0.0 ).r, broad.g );
-  turf *= mix( 0.95, 1.05, broad.r ) * mix( 0.86, 1.14, c1 ) * mix( 0.85, 1.15, h4 );
+  float individual = 1.0 - smoothstep(4.0, 17.0, dist);
+  turf *= mix(0.85, 1.15, broad.r) * mix(1.0, mix(0.86, 1.14, c1) * mix(0.85, 1.15, h4), individual);
   vec3 tip = turfTip( mix( 0.25, 1.0, h2 * h2 ) * ( 0.5 + 0.5 * ground.a ) );
-  vGrassColor = turf * mix( TURF_ROOT, tip, smoothstep( 0.0, 1.0, t ) ) / TURF_MEAN_LUMA;
+  // A distant blade represents a whole tuft. Ease its colour and normal
+  // toward the ground's so thinning does not leave a fringe of black dots.
+  vec3 shade = mix(TURF_ROOT, tip, smoothstep(0.0, 1.0, t));
+  vGrassColor = lightAtRoot * turf * mix(TURF_MEAN, shade, 0.06 + 0.94 * individual) / TURF_MEAN_LUMA;
   // Lit mostly like the ground under it, a little like the blade's face and lean.
-  vec3 objectNormal = normalize( vec3( facing.x * 0.3, 1.0, facing.y * 0.3 ) + vec3( bend.x, 0.0, bend.y ) * ( 0.3 / tall ) );
+  vec3 objectNormal = normalize( vec3( facing.x, 0.0, facing.y ) * (0.03 + 0.30 * individual)
+    + vec3( bend.x * 0.25 * individual / tall, 1.0, bend.y * 0.25 * individual / tall ) );
 `
 
 const SHAPES: Record<BladeShape, { levels: number[]; coarse: number[]; kind: number }> = {
@@ -327,9 +341,9 @@ export class GrassField {
     const world = material.onBeforeCompile
     material.onBeforeCompile = (shader, renderer) => {
       world.call(material, shader, renderer)
-      Object.assign(shader.uniforms, this.uniforms)
+      Object.assign(shader.uniforms, this.uniforms, CONTACT_UNIFORMS)
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', `#include <common>\n${GRASS_VERTEX_PARS}`)
+        .replace('#include <common>', `#include <common>\n${CONTACT}\n${GRASS_VERTEX_PARS}`)
         .replace('#include <beginnormal_vertex>', GRASS_BEGIN)
         .replace('#include <begin_vertex>', '')
     }
@@ -350,9 +364,10 @@ export class GrassField {
       const kind = material.userData?.surfaceKind
       if (!kind || kind === 'foliage' || kind === 'far' || material.transparent || material.alphaTest > 0) return
       let bake = solid
-      if (kind === 'ground' && material.map) {
+      if (kind === 'ground' && mesh.name !== 'ground') {
         bake = turf.get(material) ?? new THREE.ShaderMaterial({
           vertexShader: BAKE_VERTEX, fragmentShader: BAKE_TURF, side: THREE.DoubleSide,
+          defines: { ...(material.map ? { TURF_MAP: 1 } : {}), ...(material.defines?.AERIAL_TERRAIN ? { AERIAL_TERRAIN: 1 } : {}) },
           uniforms: { map: { value: material.map }, color: { value: material.color.clone() }, baseY: solid.uniforms.baseY },
         })
         if (!turf.has(material)) { turf.set(material, bake); this.bakeMaterials.push(bake) }

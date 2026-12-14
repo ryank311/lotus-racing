@@ -1,15 +1,17 @@
 // The 3D replay engine: a three.js scene with the world (terrain, road), the
-// lap's car and an optional ghost, driver and chase cameras, and a clock in
+// lap's car and an optional ghost, replay cameras, and a clock in
 // lap time. Framework-free; the Replay page wraps it and draws the overlays
 // from the state it publishes each frame.
 
 import * as THREE from 'three'
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { CarModelFit, CarPreset } from '../../shared/replay'
+import type { ReplayCamera } from '../routes'
 import { gpsMount, LapPath, toCarCentre, type LapPose } from './lapPath'
-import type { RoadModel } from './road'
-import { applyFit, blobShadow, buildPlaceholder, disposeGeometry, disposeObject, fittedModel, ghostCopy, ghostMaterial, nameTag, tintCar } from './car'
-import { CarMotion, type GroundAt } from './motion'
+import { Suspension, type RideSurface } from './suspension'
+import { applyFit, buildPlaceholder, disposeObject, fittedModel, ghostCopy, ghostMaterial, nameTag, tintCar } from './car'
+import { setContact } from './contact'
+import { brakeLight, CarMotion } from './motion'
 import { clampOffset, framingDistance, frameBoth, offsetFor, sideBySideOffset } from './compare'
 import { rigModelWheels } from './wheels'
 import { REPLAY_DEBUG } from './debug'
@@ -17,7 +19,9 @@ import { buildLapLine } from './roadMesh'
 import { LensPass } from './lens'
 import { Atmosphere, installToneMapping } from './atmosphere'
 import { SHADOW_QUALITY, markCarCasters } from './shadows'
-import { ensureDetailTextures } from './surfaces'
+import { disposeDetailTextures, ensureDetailTextures, patchVehicle } from './surfaces'
+import { markReflectors, rearViewsOf, TrackReflections, VEHICLE_UNIFORMS } from './reflections'
+import { Precipitation } from './precipitation'
 import { GrassField, GRASS_QUALITY } from './grass'
 import type { Look as WeatherLook } from './weather'
 import { fitToRoad, type RoadFit, type TrackEdges } from './align'
@@ -26,12 +30,13 @@ import { configureKtx2 } from './ktx2'
 import { adapt, FrameWindow, type Ladder } from './resolution'
 import { removeFrontHalves, splitDoubleSided, transparentSort } from './twoSided'
 import { FlyCamera } from './flyCamera'
+import { TracksideCamera } from './trackside'
 import { TrackDebug, type TrackDebugOptions, type TrackProbe } from './trackDebug'
 import { TrackFrame, type FrameStats } from './trackFrame'
 import { placeLap } from './lanePlacement'
 
 /** 'both' keeps your car and the compared car in frame (chase when there is none). */
-export type ReplayView = 'driver' | 'garmin' | 'chase' | 'both' | 'orbit' | 'fly'
+export type ReplayView = ReplayCamera | 'orbit' | 'fly'
 
 /**
  * Another driver's car, raced in the ghost's place: solid, in its own model,
@@ -59,14 +64,8 @@ export interface ComparedState {
   aheadM: number | null
 }
 
-export interface ReplayWorld {
+export interface ReplayWorld extends RideSurface {
   group: THREE.Group
-  road: RoadModel
-  /**
-   * A 3D track model's surface height (local y) near a reference height,
-   * NaN off it: the cars sit on it wheel by wheel (kerbs and all).
-   */
-  surface?: (x: number, z: number, refY: number) => number
   /** Where the world has things that cast shadows (the far shadow map's extent); default: its group's bounds. */
   shadowBounds?: THREE.Box3
   /** Sky-matched colour for fog and the far ground. */
@@ -115,9 +114,8 @@ export interface FrameState {
 }
 
 const GHOST_COLOR = 0x7dd3fc
-const CHASE_BACK = 6.6, CHASE_UP = 2.1
-// The car reflects the same sky, woods and ground that light the world (atmosphere.ts).
-const CAR_ENV_INTENSITY = 1
+const CHASE_BACK = 5.65, CHASE_UP = 1.78
+const IDENTITY_ROTATION = new THREE.Quaternion()
 const TURN_AROUND = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI)
 const X_AXIS = new THREE.Vector3(1, 0, 0)
 const DRIVER_LOOK_DOWN_DEG = 4
@@ -131,11 +129,6 @@ export type GraphicsLevel = 'high' | 'medium' | 'low'
 const LENS_QUALITY: Record<GraphicsLevel, [number, number]> = { high: [1.1, 4], medium: [1, 2], low: [1, 0] }
 // A new car body waits this long at most for its shaders before it shows (prewarmBody).
 const BODY_WARM_MAX_MS = 500
-// The inside cameras ride a steady mount, not the car's every bump: its
-// height, pitch and roll come from the ground this far ahead of and behind
-// the car, then a light spring (with lead, so it never lags on a climb).
-const MOUNT_BASE_M = 6
-const MOUNT_SPRING_S = 0.12
 
 // Looking around by dragging: from the seat the head turns (relative to the
 // car, so it stays turned through corners); chasing, the camera orbits the
@@ -178,7 +171,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 interface CarRig {
   root: THREE.Group
   body: THREE.Object3D | null
-  shadow: THREE.Mesh
+  stop: THREE.IUniform<number> | null
   hint: number
   pose: LapPose
   /** Rolling, steering wheels and the body on its springs; null for a model whose wheels were not found. */
@@ -186,8 +179,7 @@ interface CarRig {
   /** The car it is: its size and dynamics, and a model's fit (null: the placeholder's, from the preset). */
   preset: CarPreset | null
   fit: CarModelFit | null
-  /** Its resting height on the ground at a lap time, for its springs. */
-  ground: GroundAt
+  ride: Suspension
   /** A new body kept hidden while its shaders compile (prewarmBody). */
   warming: THREE.Object3D | null
 }
@@ -203,7 +195,7 @@ function freeBody(root: THREE.Object3D) {
 
 // Finds a fitted model's wheels and rigs them (wheels.ts); without them they stay still and the body level.
 function rigWheels(fitted: THREE.Group, fit: CarModelFit, which: string) {
-  const wheels = rigModelWheels(fitted, { pattern: fit.wheelPartsPattern })
+  const wheels = rigModelWheels(fitted, { pattern: fit.wheelPartsPattern, eyeM: fit.eyeM })
   if (!wheels.ok) console.warn(`[replay] the ${which}'s model's wheels were not found (${wheels.reason}); they stay still and the body level.`)
   else if (REPLAY_DEBUG) console.info(`[replay] ${which} wheels by ${wheels.method}: ${wheels.wheels.map(w => `${w.corner} r ${w.radiusM.toFixed(3)} m at [${w.centreM.join(', ')}] ← ${w.parts.join(', ')}`).join(' · ')}`)
 }
@@ -236,11 +228,14 @@ export class ReplayEngine {
   readonly camera = new THREE.PerspectiveCamera(70, 1, 0.1, 12000)
   /** Sky, sun, shadows, haze, environment and exposure for the session's weather. */
   readonly atmosphere: Atmosphere
+  private reflections = new TrackReflections()
+  private precipitation = new Precipitation(this.scene)
   private shadowedBodies = new WeakSet<THREE.Object3D>()
   private quality: GraphicsLevel = replayProfile().autoGraphics
   private graphics: 'auto' | GraphicsLevel = 'auto'
   private world: ReplayWorld | null = null
   private lap: LapPath | null = null
+  private trackside = new TracksideCamera()
   private ghost: LapPath | null = null
   private car: CarRig
   private ghostCar: CarRig
@@ -259,14 +254,12 @@ export class ReplayEngine {
   private preset: CarPreset | null = null
   private fit: CarModelFit | null = null
   private model: THREE.Object3D | null = null
-  private paint: THREE.ColorRepresentation = 0xff5e3a
   private ghostShape: THREE.Material = ghostMaterial(GHOST_COLOR)
-  // The ghost's body: a translucent copy of your car (sharing a model's
-  // geometry, or a placeholder of its own geometry), or another driver's
-  // car, solid, owning everything it is made of.
-  private ghostOwns: 'none' | 'geometry' | 'all' = 'none'
+  // A ghost shares the primary car's geometry. A rival owns its model.
+  private ownsRivalBody = false
   private rival: { color: THREE.Color; name: string; model: THREE.Object3D | null } | null = null
   private rivalTag: THREE.Sprite | null = null
+  private rivalTagScale = new THREE.Vector3()
   private rivalMarked = true
   // The other car's solid materials (dithered alpha, so its opacity changes
   // without a recompile) and how see-through it is now: it fades while it
@@ -283,9 +276,11 @@ export class ReplayEngine {
   /** Track debug overlays (trackDebug.ts). */
   private readonly trackDebug = new TrackDebug()
   private lens: LensPass | null = null
+  private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   private resizeObserver: ResizeObserver
   private listeners = new Set<(state: FrameState) => void>()
   private frameHandle = 0
+  private warmingScene: Promise<unknown> | null = null
   private lastFrame = 0
   private fpsWindow: number[] = []
   private timeMs = 0
@@ -298,7 +293,6 @@ export class ReplayEngine {
   private chaseDir = new THREE.Vector3(0, 0, -1)
   private chaseHeight = 0
   private chaseReady = false
-  private mount = { ready: false, y: 0, target: 0, vel: 0, quat: new THREE.Quaternion() }
   // The highest resolution that held the frame rate in this world.
   private ceiling = 2
   // No more steps down in this world (a step that did not help), and the step being judged (resolution.ts).
@@ -358,22 +352,19 @@ export class ReplayEngine {
     canvas.addEventListener('wheel', this.onWheel, { passive: false })
     canvas.addEventListener('contextmenu', this.onContextMenu)
 
-    ensureDetailTextures(this.renderer.capabilities.getMaxAnisotropy())
+    void ensureDetailTextures(this.renderer.capabilities.getMaxAnisotropy()).then(() => this.invalidate())
     this.atmosphere = new Atmosphere(this.renderer, this.scene)
     this.scene.add(this.trackDebug.group)
 
     const rig = (): CarRig => {
       const root = new THREE.Group()
-      const shadow = blobShadow(4, 1.8)
-      root.add(shadow)
       root.visible = false
       this.scene.add(root)
-      const rig: CarRig = { root, body: null, shadow, hint: 0, pose: {} as LapPose, motion: null, preset: null, fit: null, ground: (lap, timeMs) => this.restingHeight(rig, lap, timeMs), warming: null }
+      const rig: CarRig = { root, body: null, stop: null, hint: 0, pose: {} as LapPose, motion: null, preset: null, fit: null, ride: new Suspension(), warming: null }
       return rig
     }
     this.car = rig()
     this.ghostCar = rig()
-    this.ghostCar.shadow.visible = false
 
     this.resizeObserver = new ResizeObserver(() => { this.measureAfresh(); this.resize() })
     this.resizeObserver.observe(container)
@@ -395,12 +386,13 @@ export class ReplayEngine {
   /** The session's weather and light (weather.ts lookFor). */
   setLook(look: WeatherLook) {
     this.atmosphere.apply(look)
+    this.reflections.invalidate()
     this.wind = [look.windToDeg, look.windMps]
     this.grass?.setWind(...this.wind)
     this.invalidate()
   }
 
-  /** Grass blades on a track model's turf (grass.ts); none on public data. */
+  /** Grass blades on the track model or the generated verges. */
   private grass: GrassField | null = null
   private wind: [number, number] = [70, 2]
 
@@ -428,7 +420,15 @@ export class ReplayEngine {
     this.publish()
   }
 
-  // The Garmin lens draws the scene into a target of its own (lens.ts), made when first wanted.
+  private get finishCamera() {
+    return this.quality === 'high' && !replayProfile().constrained && this.view !== 'fly' && this.view !== 'orbit'
+  }
+
+  private get viewTarget() {
+    return this.view === 'garmin' || !replayProfile().constrained ? 'lens' : 'screen'
+  }
+
+  // The Garmin lens and photographic finish share a linear target.
   private ensureLens(): LensPass {
     if (!this.lens) {
       this.lens = new LensPass()
@@ -444,11 +444,22 @@ export class ReplayEngine {
    * every material (lens.ts), which its first frame would otherwise compile
    * while the page waits.
    */
-  private compileScene(target: 'screen' | 'lens'): Promise<unknown> {
+  private compileScene(target: 'screen' | 'lens', object: THREE.Object3D = this.scene): Promise<unknown> {
     if (this.disposed || this.lost) return Promise.resolve()
     try {
-      return target === 'lens' ? this.ensureLens().compile(this.renderer, this.scene) : this.renderer.compileAsync(this.scene, this.camera)
+      return target === 'lens' ? this.ensureLens().compile(this.renderer, this.scene, object) : this.renderer.compileAsync(object, this.camera, this.scene)
     } catch (error) { return Promise.reject(error) }
+  }
+
+  // Drawing even one face of the reflection cube before the shaders are
+  // ready forces the browser to finish compilation on the UI thread.
+  // The loading screen can keep animating while this work is in flight.
+  private async warmScene(object: THREE.Object3D) {
+    this.atmosphere.prepare()
+    const pending = this.compileScene(this.viewTarget, object)
+    this.warmingScene = pending
+    try { await pending } catch { /* drawing compiles what is left */ }
+    if (this.warmingScene === pending) this.warmingScene = null
   }
 
   // When the page is idle (no sooner than after the frame being drawn).
@@ -468,12 +479,8 @@ export class ReplayEngine {
     const body = rig.body
     rig.warming = null
     if (!body || this.disposed || this.lost) return
-    let pending: Promise<unknown>
-    try {
-      // For the view it is first drawn in.
-      pending = this.view === 'garmin' ? this.ensureLens().compile(this.renderer, this.scene, body) : this.renderer.compileAsync(body, this.camera, this.scene)
-    } catch { return }
-    if (!this.renderer.extensions.has('KHR_parallel_shader_compile')) return
+    const pending = this.compileScene(this.viewTarget, body)
+    if (!this.renderer.extensions.has('KHR_parallel_shader_compile')) { void pending.catch(() => {}); return }
     rig.warming = body
     const show = () => {
       if (rig.warming !== body) return
@@ -484,10 +491,10 @@ export class ReplayEngine {
     setTimeout(show, BODY_WARM_MAX_MS)
   }
 
-  // Grass on a track model's turf at a level that has it (none on Low).
+  // Both kinds of track get blades at the levels that have them (none on Low).
   private syncGrass() {
     const quality = GRASS_QUALITY[this.quality]
-    if (!this.world?.surface || !quality) {
+    if (!this.world || !quality) {
       this.grass?.dispose()
       this.grass = null
       return
@@ -498,28 +505,24 @@ export class ReplayEngine {
     this.scene.add(this.grass.group)
   }
 
-  // The environment map is the sky over the ground and woods round the
-  // track (atmosphere.ts), so the car reflects what it drives under.
-  private refreshReflections() {
-    for (const rig of [this.car, this.ghostCar]) if (rig?.body) this.reflectEnvironment(rig.body)
-  }
-
-  private reflectEnvironment(root: THREE.Object3D) {
-    const env = this.atmosphere.environment
-    root.traverse(object => {
-      const mesh = object as THREE.Mesh
-      if (!mesh.isMesh) return
-      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-        const m = material as THREE.MeshStandardMaterial
-        if (m.isMeshStandardMaterial && m.envMap !== env) { m.envMap = env; m.envMapIntensity = CAR_ENV_INTENSITY; m.needsUpdate = true }
-      }
-    })
-  }
-
   private contextLost = (event: Event) => {
     event.preventDefault()
     this.lost = true
+    this.warmingScene = null
     cancelAnimationFrame(this.frameHandle)
+    // Dispose GPU handles while they still belong to this context. Three
+    // creates new renderer caches on restore, but the original disposal
+    // listeners would otherwise try to free old framebuffers in the new
+    // context. Keep the CPU geometry, images and scene graph for re-upload.
+    this.lens?.dispose()
+    this.lens = null
+    this.reflections.dispose()
+    this.grass?.dispose()
+    this.grass = null
+    this.atmosphere.releaseEnvironment()
+    this.atmosphere.shadows.releaseMaps()
+    disposeObject(this.scene)
+    disposeDetailTextures()
     this.onContextLost?.(true)
   }
 
@@ -534,7 +537,8 @@ export class ReplayEngine {
     }
     this.lost = false
     this.atmosphere.invalidate()
-    this.grass?.invalidate()
+    void ensureDetailTextures(this.renderer.capabilities.getMaxAnisotropy()).then(() => this.invalidate())
+    this.syncGrass()
     this.onContextLost?.(false)
     this.invalidate()
     this.frameHandle = requestAnimationFrame(this.frame)
@@ -565,18 +569,19 @@ export class ReplayEngine {
     if (this.disposed || this.lost) return
     this.placeCars()
     this.placeCamera(0)
-    // The sky's environment and the shadows first: the materials compile with them.
-    this.prepareLight(performance.now(), this.camera)
-    // For the view it opens on: the Garmin lens's programs, or the screen's.
-    const first = this.view === 'garmin' ? 'lens' : 'screen'
+    // Compile with the right sky and lighting, before the first render.
+    this.atmosphere.update(this.camera, this.timeMs / 1000, this.car.root.visible ? this.car.root.position : null)
+    const first = this.viewTarget
     const bodies = [this.car.body, this.ghostCar.body]
-    try { await this.compileScene(first) } catch { /* drawing compiles what is left */ }
+    await this.warmScene(this.scene)
+    if (this.disposed || this.lost) return
     // The bodies in the scene were compiled with it: they show in the frames that upload their textures.
     for (const rig of [this.car, this.ghostCar]) if (rig.warming && bodies.includes(rig.warming)) rig.warming = null
     this.invalidate(3)
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-    // Once shown, the other set when idle, so a switch to or from the Garmin view does not stall.
-    this.whenIdle(() => { void this.compileScene(first === 'lens' ? 'screen' : 'lens').catch(() => {}) })
+    // Only the low-memory path draws straight to the screen. It needs a
+    // second set of programs for switching to or from the Garmin lens.
+    if (replayProfile().constrained) this.whenIdle(() => { void this.compileScene(first === 'lens' ? 'screen' : 'lens').catch(() => {}) })
   }
 
   subscribe(listener: (state: FrameState) => void): () => void {
@@ -588,8 +593,13 @@ export class ReplayEngine {
   // ── Content ──────────────────────────────────────────────────────────────
 
   setWorld(world: ReplayWorld | null) {
+    this.warmingScene = null
+    this.reflections.invalidate()
+    if (world) markReflectors(world.group)
     if (this.world) { this.scene.remove(this.world.group); this.world.dispose() }
     this.world = world
+    this.car.ride.reset()
+    this.ghostCar.ride.reset()
     if (world) this.scene.add(world.group)
     // The world's materials haze themselves (surfaces.ts); the far shadows cover its extent.
     this.scene.fog = null
@@ -599,11 +609,14 @@ export class ReplayEngine {
     this.syncGrass()
     this.applyAlignment()
     this.rebuildLines()
-    this.chaseReady = this.mount.ready = false
+    this.chaseReady = false
     // A new world: the resolution ladder starts afresh (resolution.ts).
     this.ceiling = 2
     this.capped = false
     this.measureAfresh()
+    // The rest of the replay may still be loading. Start the track's
+    // programs now so the next animation frame won't stall on them.
+    if (world && this.atmosphere.state && !this.lost) void this.warmScene(world.group)
     this.invalidate()
   }
 
@@ -611,7 +624,7 @@ export class ReplayEngine {
     // Another lap of yours starts the compared car on its own clock again.
     if (lap !== this.lap) this.ghostOffsetMs = 0
     this.lap = lap
-    this.mount.ready = false
+    this.car.ride.reset()
     this.timeMs = Math.min(this.timeMs, lap?.durationMs ?? 0)
     this.car.hint = 0
     this.applyAlignment()
@@ -623,6 +636,7 @@ export class ReplayEngine {
   setGhost(ghost: LapPath | null) {
     if (ghost !== this.ghost) this.ghostOffsetMs = 0
     this.ghost = ghost
+    this.ghostCar.ride.reset()
     this.ghostCar.hint = 0
     this.applyAlignment()
     this.rebuildLines()
@@ -636,7 +650,7 @@ export class ReplayEngine {
     if (!this.lanePlacement) return
     this.applyAlignment()
     this.rebuildLines()
-    this.chaseReady = this.mount.ready = false
+    this.chaseReady = false
     this.invalidate()
   }
 
@@ -652,7 +666,7 @@ export class ReplayEngine {
     this.lanePlacement = on
     this.applyAlignment()
     this.rebuildLines()
-    this.chaseReady = this.mount.ready = false
+    this.chaseReady = false
     this.invalidate()
   }
 
@@ -662,7 +676,7 @@ export class ReplayEngine {
     this.alignToTrack = on
     this.applyAlignment()
     this.rebuildLines()
-    this.chaseReady = this.mount.ready = false
+    this.chaseReady = false
     this.invalidate()
   }
 
@@ -727,6 +741,7 @@ export class ReplayEngine {
   }
 
   private applyAlignment() {
+    this.trackside.reset()
     let changed = false
     const frame = this.lanePlacement ? this.laneFrame() : null
     const widthM = this.laneWidthM(frame) ?? undefined
@@ -779,10 +794,8 @@ export class ReplayEngine {
     this.clearCars(model)
     this.preset = preset
     this.model = model
-    this.fit = fit
-    this.paint = paint
     this.car.preset = preset
-    this.car.fit = model ? fit : null
+    this.fit = this.car.fit = model ? fit : null
     if (model && fit) {
       const fitted = fittedModel(model, fit)
       // Before the ghost's copy, which takes the rig along.
@@ -791,14 +804,14 @@ export class ReplayEngine {
       splitDoubleSided(fitted)
       this.car.body = fitted
     } else {
-      this.car.body = buildPlaceholder(preset, paint, null)
+      this.car.body = buildPlaceholder(preset, paint)
     }
     this.car.root.add(this.car.body)
     // A ghost of yours takes the same shape; another driver's car keeps its own.
     if (!this.rival) this.buildGhostBody()
     this.findMotion()
-    this.reflectEnvironment(this.car.body)
-    this.car.shadow.scale.set(preset.widthM / 1.8, 1, preset.lengthM / 4)
+    this.reflections.rearViews = rearViewsOf(this.car.root)
+    this.car.stop = patchVehicle(this.car.body, true)
     this.applyView()
     this.prewarmBody(this.car)
     this.invalidate()
@@ -812,6 +825,7 @@ export class ReplayEngine {
     if (this.model) { if (this.model !== nextModel) freeBody(this.model) }
     else if (this.car.body) freeBody(this.car.body)
     this.car.body = null
+    this.car.stop = null
     this.car.motion = null
     this.car.warming = null
   }
@@ -820,8 +834,7 @@ export class ReplayEngine {
     const body = this.ghostCar.body
     if (body) {
       this.ghostCar.root.remove(body)
-      if (this.ghostOwns === 'all') freeBody(body)
-      else if (this.ghostOwns === 'geometry') disposeGeometry(body)
+      if (this.ownsRivalBody) freeBody(body)
     }
     this.ghostCar.warming = null
     if (this.rivalTag) {
@@ -831,8 +844,9 @@ export class ReplayEngine {
       this.rivalTag = null
     }
     this.ghostCar.body = null
+    this.ghostCar.stop = null
     this.ghostCar.motion = null
-    this.ghostOwns = 'none'
+    this.ownsRivalBody = false
     this.rivalMaterials = []
   }
 
@@ -846,9 +860,9 @@ export class ReplayEngine {
       if (rival.model && rig.fit) {
         body = fittedModel(rival.model, rig.fit)
         if (!rig.fit.staticWheels) rigWheels(body as THREE.Group, rig.fit, 'other car')
-      } else body = buildPlaceholder(preset, rival.color, null)
+      } else body = buildPlaceholder(preset, rival.color)
       tintCar(body, rival.color, this.rivalMarked ? RIVAL_TINT : 0)
-      this.reflectEnvironment(body)
+      rig.stop = patchVehicle(body, false)
       const solid = seeThrough(body)
       // Its double-sided parts are see-through now too: split, both halves fading together.
       const fronts = splitDoubleSided(body)
@@ -856,8 +870,9 @@ export class ReplayEngine {
       this.shadowedBodies.add(body)
       this.rivalFade = 1
       rig.body = body
-      this.ghostOwns = 'all'
+      this.ownsRivalBody = true
       this.rivalTag = nameTag(rival.name, rival.color)
+      this.rivalTagScale.copy(this.rivalTag.scale)
       this.rivalTag.position.y = preset.heightM + 0.45
       this.rivalTag.visible = this.rivalMarked
       rig.root.add(this.rivalTag)
@@ -865,15 +880,12 @@ export class ReplayEngine {
       rig.preset = this.preset
       rig.fit = this.car.fit
       if (!this.car.body || !this.preset) return
-      rig.body = this.model ? ghostCopy(this.car.body, this.ghostShape) : buildPlaceholder(this.preset, this.paint, this.ghostShape)
+      rig.body = ghostCopy(this.car.body, this.ghostShape)
       // One translucent single-sided material over the whole copy: the split's front halves would draw twice.
       if (this.model) removeFrontHalves(rig.body)
-      this.ghostOwns = this.model ? 'none' : 'geometry'
     }
     rig.root.add(rig.body)
     const preset = rig.preset!
-    rig.shadow.scale.set(preset.widthM / 1.8, 1, preset.lengthM / 4)
-    rig.shadow.visible = !!rival
     this.prewarmBody(rig)
   }
 
@@ -917,13 +929,13 @@ export class ReplayEngine {
 
   /** Refit the uploaded model in place (the fit editor). */
   setFit(fit: CarModelFit) {
-    this.fit = fit
     if (!this.model || !this.car.body) return
-    this.car.fit = fit
+    this.fit = this.car.fit = fit
     // Fitted at rest (wheels straight, body level), then re-measured.
     this.car.motion?.rest()
     applyFit(this.car.body as THREE.Group, fit)
     this.car.motion?.refresh()
+    this.reflections.rearViews = rearViewsOf(this.car.root)
     if (!this.rival) { this.clearGhostBody(); this.buildGhostBody() }
     this.findMotion()
     this.invalidate()
@@ -942,6 +954,7 @@ export class ReplayEngine {
     for (const rig of [this.car, this.ghostCar]) {
       if (rig === this.ghostCar || !rig.motion) rig.motion = CarMotion.find(rig.body)
       if (rig.motion) rig.motion.enabled = this.carMotion && !rig.fit?.staticWheels
+      rig.ride.fit(rig.preset, rig.motion?.contacts, !!rig.motion?.enabled)
     }
   }
 
@@ -982,7 +995,7 @@ export class ReplayEngine {
     const before = this.lap?.distAt(this.timeMs) ?? 0
     this.timeMs = Math.min(this.duration, Math.max(0, timeMs))
     // A jump moves the chase camera with the car instead of flying it there.
-    if (Math.abs((this.lap?.distAt(this.timeMs) ?? 0) - before) > 25) this.chaseReady = this.mount.ready = false
+    if (Math.abs((this.lap?.distAt(this.timeMs) ?? 0) - before) > 25) this.chaseReady = false
     // Publish the new position now, not the last frame's.
     if (this.lap) toCarCentre(this.lap.pose(this.timeMs, this.car.pose), this.car)
     this.poseGhost()
@@ -1039,10 +1052,10 @@ export class ReplayEngine {
 
   setView(view: ReplayView) {
     // The lens's programs (prepare compiles them when idle; started here if not yet), without waiting on them.
-    if (view === 'garmin' && this.view !== 'garmin') void this.compileScene('lens').catch(() => {})
+    if (view === 'garmin' && this.viewTarget === 'screen') void this.compileScene('lens').catch(() => {})
     if (view !== this.view) this.measureAfresh()
     this.view = view
-    this.chaseReady = this.mount.ready = this.both.ready = false
+    this.chaseReady = this.both.ready = false
     this.applyView()
     this.invalidate()
     this.publish()
@@ -1108,6 +1121,7 @@ export class ReplayEngine {
     this.frameHandle = requestAnimationFrame(this.frame)
     const dt = Math.min(0.1, Math.max(0, (now - (this.lastFrame || now)) / 1000))
     this.lastFrame = now
+    if (this.warmingScene) return
     if (this.playing && this.lap) {
       this.timeMs += dt * 1000 * this.rate
       if (this.timeMs >= this.duration) {
@@ -1134,8 +1148,12 @@ export class ReplayEngine {
     // Through the Garmin lens the scene is drawn with its own, wider camera (lens.ts).
     const lens = this.view === 'garmin' ? this.ensureLens() : null
     lens?.configure(this.camera, this.camera.aspect, { horizontalFovDeg: this.dashcam().fovDeg, barrel: GARMIN_BARREL })
-    this.prepareLight(now, lens?.inner ?? this.camera)
+    this.prepareLight(lens?.inner ?? this.camera)
     if (lens) lens.render(this.renderer, this.scene)
+    else if (this.finishCamera) {
+      const shutter = this.playing && !this.reducedMotion.matches ? 0.006 * Math.min(this.rate, 1) : 0
+      this.ensureLens().renderCamera(this.renderer, this.scene, this.camera, this.car, shutter, this.view === 'trackside')
+    } else if (this.viewTarget === 'lens') this.ensureLens().render(this.renderer, this.scene, this.camera)
     else this.renderer.render(this.scene, this.camera)
     // A constrained device drops the CPU copies of what is now on the GPU (budget.ts).
     releaseUploaded(this.renderer)
@@ -1146,13 +1164,25 @@ export class ReplayEngine {
   // environment map is rebuilt after a change of weather (and the car's
   // reflections with it), a new car body casts and takes shadows, and the
   // grass is laid out for the camera the scene is drawn with.
-  private prepareLight(now: number, view: THREE.Camera) {
-    const env = this.atmosphere.environment
-    this.atmosphere.update(this.camera, now / 1000, this.car.root.visible ? this.car.root.position : null)
+  private prepareLight(view: THREE.PerspectiveCamera) {
+    const cabin = this.view === 'driver' || this.view === 'garmin' ? this.view : null
+    // A comparison can put the eye inside the other car. Keep the view
+    // clear until it moves away (placeCars restores visibility each frame).
+    const b = this.ghostCar
+    if (cabin && b.root.visible && b.preset) {
+      const dx = view.position.x - b.root.position.x, dz = view.position.z - b.root.position.z
+      const { fx, fz } = b.pose
+      if (Math.abs(view.position.y - b.root.position.y) < b.preset.heightM &&
+          Math.abs(dx * fx + dz * fz) < b.preset.lengthM / 2 &&
+          Math.abs(dx * fz - dz * fx) < b.preset.widthM / 2) b.root.visible = false
+    }
+    // A telephoto lens enlarges a sprite even with distance attenuation off.
+    this.rivalTag?.scale.copy(this.rivalTagScale).multiplyScalar(Math.min(1, Math.sqrt(3) / view.projectionMatrix.elements[5]))
+    // Seek, pause and slow motion apply to the weather as well as the cars.
+    this.atmosphere.update(this.camera, this.timeMs / 1000, this.car.root.visible ? this.car.root.position : null)
     this.atmosphere.prepare()
     this.atmosphere.renderShadows()
     this.grass?.update(view, this.car.root.visible ? this.car.root.position.y : view.position.y - 1.5)
-    if (this.atmosphere.environment !== env) this.refreshReflections()
     // Another driver's car is solid: it casts and takes shadows like yours.
     for (const body of [this.car.body, this.rival ? this.ghostCar.body : null]) {
       if (body && !this.shadowedBodies.has(body)) {
@@ -1162,6 +1192,22 @@ export class ReplayEngine {
         if (replayProfile().lean) releaseWhenUploaded(body)
       }
     }
+    const look = this.atmosphere.state?.look
+    const local = this.quality === 'high' && !!this.world && !replayProfile().lean
+    if (cabin && (look?.rain ?? 0) > 0.25 && this.car.root.visible) {
+      // Water stays on the windscreen as the driver's head turns.
+      const { root, motion, pose } = this.car
+      root.updateMatrix()
+      const glass = VEHICLE_UNIFORMS.uGlassFromWorld.value.copy(root.matrix)
+      if (motion) glass.multiply(motion.bodyTransform)
+      glass.invert()
+      VEHICLE_UNIFORMS.uAirflow.value = THREE.MathUtils.smoothstep(pose.speedMps, 3, 40)
+    }
+    setContact(0, cabin ? null : this.car)
+    setContact(1, this.rival ? b : null, this.rivalFade)
+    this.reflections.update(this.renderer, this.scene, view, this.car.root, look?.wetness ?? 0, cabin, local, this.car.motion?.bodyTransform)
+    const other = this.rival && this.ghostTime() >= 0 ? this.ghostCar : null
+    this.precipitation.update(look, this.car, other, this.quality, !!cabin || this.view === 'chase' || this.view === 'both')
   }
 
   // Every change of resolution is a visible jump (fine detail such as leaves
@@ -1201,12 +1247,9 @@ export class ReplayEngine {
       this.ghostCar.root.visible = true
     } else this.ghostCar.root.visible = false
     if (this.rival) this.fadeRival()
-    // The driver's own body is in the way of the view from inside, but the
-    // dashboard of a real model is the point: only the placeholder hides.
     // A new body waits for its shaders (prewarmBody).
-    if (this.car.body) this.car.body.visible = !(this.view === 'driver' && !this.model) && this.car.warming !== this.car.body
+    if (this.car.body) this.car.body.visible = this.car.warming !== this.car.body
     if (this.ghostCar.body) this.ghostCar.body.visible = this.ghostCar.warming !== this.ghostCar.body
-    this.car.shadow.visible = this.view !== 'driver' && this.view !== 'garmin'
   }
 
   // Another driver's car overlapping yours (side by side on the same line)
@@ -1229,89 +1272,36 @@ export class ReplayEngine {
   }
 
   private tmpForward = new THREE.Vector3()
-  private tmpLeft = new THREE.Vector3()
-  private tmpUp = new THREE.Vector3()
-  private tmpMatrix = new THREE.Matrix4()
   private tmpQuat = new THREE.Quaternion()
 
-  /** Pose a car on the road: height from the surface, pitch and roll from its slope. */
   private placeRig(rig: CarRig, lap: LapPath, timeMs: number) {
-    const road = this.world!.road
-    // The device follows the racing line. Its mount determines where the car sits around it.
+    const world = this.world!, { road } = world
     const pose = toCarCentre(lap.pose(timeMs, rig.pose), rig)
-    const preset = rig.preset
-    const halfBase = (preset?.wheelbaseM ?? 2.4) / 2, halfTrack = ((preset?.widthM ?? 1.8) - 0.25) / 2
-    const s = rig.hint = road.nearestFrom(pose.x, pose.z, road.stationAt(pose.dist), 12)
-    const y = this.restOn(pose, s, halfBase, halfTrack, rig.root.quaternion)
+    if (rig.stop) rig.stop.value = brakeLight(lap, timeMs, pose)
+    rig.hint = road.nearestFrom(pose.x, pose.z, road.stationAt(pose.dist), 12)
+    const y = rig.ride.update(world, rig, lap, timeMs, pose, rig.root.quaternion)
     rig.root.position.set(pose.x, y, pose.z)
-    // Wheels and body; the inside cameras ride the steady mount, not the body.
-    if (rig.motion && preset?.dynamics) rig.motion.update(lap, timeMs, pose, preset.dynamics, rig.ground)
+    if (rig.motion && rig.preset) rig.motion.update(lap, pose, rig.preset.dynamics, rig.ride)
   }
 
-  private restPose = {} as LapPose
-  private restQuat = new THREE.Quaternion()
+  private mountRotation = new THREE.Quaternion()
 
-  /** A car's height on the ground at a lap time, as placeRig rests it (for its springs). */
-  private restingHeight(rig: CarRig, lap: LapPath, timeMs: number): number {
-    const road = this.world!.road
-    const pose = toCarCentre(lap.pose(timeMs, this.restPose), rig)
-    const halfBase = (rig.preset?.wheelbaseM ?? 2.4) / 2, halfTrack = ((rig.preset?.widthM ?? 1.8) - 0.25) / 2
-    return this.restOn(pose, road.nearestFrom(pose.x, pose.z, road.stationAt(pose.dist), 12), halfBase, halfTrack, this.restQuat)
-  }
-
-  /** The ground under a point near station `s`: the track model's, else the road's. */
-  private groundAt(x: number, z: number, s: number): number {
-    const onRoad = this.world!.road.surface(x, z, s).h
-    const model = this.world!.surface
-    if (!model) return onRoad
-    const onModel = model(x, z, onRoad)
-    return Number.isFinite(onModel) ? onModel : onRoad
-  }
-
-  /**
-   * Rest a body of the given half length and half width on the ground at a
-   * pose: its orientation into `out`, its height returned (the mean of the
-   * four points it stands on).
-   */
-  private restOn(pose: LapPose, s: number, halfBase: number, halfTrack: number, out: THREE.Quaternion): number {
-    const lx = pose.fz, lz = -pose.fx
-    const h = (dx: number, dz: number) => this.groundAt(pose.x + dx, pose.z + dz, s)
-    const front = h(pose.fx * halfBase, pose.fz * halfBase), back = h(-pose.fx * halfBase, -pose.fz * halfBase)
-    const left = h(lx * halfTrack, lz * halfTrack), right = h(-lx * halfTrack, -lz * halfTrack)
-    const forward = this.tmpForward.set(pose.fx * 2 * halfBase, front - back, pose.fz * 2 * halfBase).normalize()
-    const side = this.tmpLeft.set(lx * 2 * halfTrack, left - right, lz * 2 * halfTrack).normalize()
-    // Car frame: left × up = forward, so up = forward × left.
-    const up = this.tmpUp.crossVectors(forward, side).normalize()
-    side.crossVectors(up, forward).normalize()
-    out.setFromRotationMatrix(this.tmpMatrix.makeBasis(side, up, forward))
-    return (front + back + left + right) / 4
-  }
-
-  private mountTarget = new THREE.Quaternion()
-  private mountPos = new THREE.Vector3()
-
-  /**
-   * Put the camera at a point on the car (car frame), riding the steady
-   * mount: the car's position along the road, but the height and tilt of the
-   * ground over a long base, eased by a spring that leads by the climb rate.
-   */
-  private placeOnMount(local: THREE.Vector3, dt: number) {
-    const car = this.car, pose = car.pose, m = this.mount
-    const halfTrack = ((this.preset?.widthM ?? 1.8) - 0.25) / 2
-    const target = this.restOn(pose, car.hint, MOUNT_BASE_M, halfTrack, this.mountTarget)
-    if (!m.ready || dt <= 0) {
-      if (!m.ready) { m.y = m.target = target; m.vel = 0; m.quat.copy(this.mountTarget); m.ready = true }
-    } else {
-      const k = 1 - Math.exp(-dt / MOUNT_SPRING_S)
-      m.vel += ((target - m.target) / dt - m.vel) * k
-      m.target = target
-      m.y += (target + m.vel * MOUNT_SPRING_S - m.y) * k
-      m.quat.slerp(this.mountTarget, k)
+  /** Both mounts ride on the sprung chassis. The windscreen camera follows
+   * all of its lean. The driver compensates for some of it with their head. */
+  private placeOnMount(local: THREE.Vector3) {
+    const { root, motion } = this.car
+    const camera = this.camera
+    camera.position.copy(local)
+    camera.quaternion.copy(root.quaternion)
+    if (this.view === 'driver') camera.quaternion.multiply(this.car.ride.headCorrection)
+    if (motion) {
+      camera.position.applyMatrix4(motion.bodyTransform)
+      this.mountRotation.setFromRotationMatrix(motion.bodyTransform)
+      if (this.view === 'driver') this.mountRotation.slerp(IDENTITY_ROTATION, 0.5)
+      camera.quaternion.multiply(this.mountRotation)
     }
-    this.camera.position.copy(local).applyQuaternion(m.quat).add(this.mountPos.set(car.root.position.x, m.y, car.root.position.z))
-    this.camera.quaternion.copy(m.quat).multiply(TURN_AROUND)
-    // Keep easing after a pause until the mount settles.
-    if (Math.abs(m.y - target) > 1e-3 || m.quat.angleTo(this.mountTarget) > 1e-4) this.invalidate(1)
+    camera.position.applyQuaternion(root.quaternion).add(root.position)
+    camera.quaternion.multiply(TURN_AROUND)
   }
 
   private placeCamera(dt: number) {
@@ -1320,14 +1310,14 @@ export class ReplayEngine {
     if (this.view === 'garmin') {
       // On the windscreen, looking along the car and tilted down a little.
       const cam = this.dashcam()
-      this.placeOnMount(cam.at, dt)
+      this.placeOnMount(cam.at)
       this.turnHead(this.looks.garmin.now, -cam.pitchDeg * Math.PI / 180)
       return
     }
     if (this.view === 'driver') {
       // Cameras look down -z; the car faces +z. Eyes rest a little below
       // level, on the road ahead.
-      this.placeOnMount(this.eye(), dt)
+      this.placeOnMount(this.eye())
       this.turnHead(this.looks.driver.now, -DRIVER_LOOK_DOWN_DEG * Math.PI / 180)
       return
     }
@@ -1342,6 +1332,10 @@ export class ReplayEngine {
       return
     }
     if (this.view === 'both') { this.placeBoth(dt); return }
+    if (this.view === 'trackside') {
+      this.trackside.update(this.camera, this.world, this.lap, this.timeMs, root.position, this.car.pose, this.car.preset)
+      return
+    }
     // Chase: behind and above the car. Its position is followed exactly (a
     // lagging position falls metres behind at speed); the heading and height
     // ease, so the view swings through corners instead of snapping.
@@ -1363,7 +1357,7 @@ export class ReplayEngine {
     const back = look.dist * Math.cos(look.pitch), up = look.dist * Math.sin(look.pitch)
     this.chasePos.set(p.x - ox * back, this.chaseHeight + up, p.z - oz * back)
     // Behind the car it looks a little ahead of it; from the side, at it.
-    const ahead = 4 * Math.max(0, cos)
+    const ahead = 5 * Math.max(0, cos)
     this.chaseLook.set(p.x + pose.fx * ahead, p.y + 0.7, p.z + pose.fz * ahead)
     // Keep the camera above the ground it passes over.
     const road = this.world.road
@@ -1432,7 +1426,7 @@ export class ReplayEngine {
 
   // ── Looking around ───────────────────────────────────────────────────────
 
-  private lookView(): LookView | null { return this.view === 'orbit' || this.view === 'fly' ? null : this.view }
+  private lookView(): LookView | null { return this.view === 'orbit' || this.view === 'fly' || this.view === 'trackside' ? null : this.view }
 
   /** The current view's camera is away from its default. */
   get lookActive(): boolean {
@@ -1601,9 +1595,13 @@ export class ReplayEngine {
     for (const line of [this.racingLine, this.ghostLine]) if (line) disposeObject(line)
     this.clearCars()
     this.clearGhostBody()
-    disposeObject(this.car.shadow); disposeObject(this.ghostCar.shadow)
+    setContact(0, null)
+    setContact(1, null)
     this.ghostShape.dispose()
+    this.reflections.dispose()
+    this.precipitation.dispose()
     this.atmosphere.dispose()
+    disposeDetailTextures()
     this.grass?.dispose()
     this.renderer.dispose()
     canvas.remove()

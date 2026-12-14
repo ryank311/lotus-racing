@@ -5,6 +5,7 @@
 // what is drawn.
 
 import * as THREE from 'three'
+import { CLOUDS, cloudVolume } from './clouds'
 
 // ─── Preetham (after three's Sky.js, MIT) ───────────────────────────────────
 
@@ -44,6 +45,17 @@ function clearSky(p: PreethamParams, dir: THREE.Vector3, sun: THREE.Vector3, out
     lin *= 1 + (Math.pow(p.sunE * ratio * fex, 0.5) - 1) * blend
     out[c] = (lin + 0.1 * fex) * 0.04 + [0, 0.0003, 0.00075][c]
   }
+  // A long path through the lower atmosphere at dusk filters the light
+  // scattered back from the horizon. Keep the zenith blue.
+  const dusk = duskAmount(sun.y, dir.y, cosTheta)
+  out[0] *= 1 + 0.58 * dusk
+  out[1] *= 1 - 0.18 * dusk
+  out[2] *= 1 - 0.7 * dusk
+}
+
+function duskAmount(elevation: number, y: number, cosine: number) {
+  const t = THREE.MathUtils.smoothstep(elevation, 0.06, 0.31)
+  return (1 - t) * Math.exp(-y * 3.5) * (0.75 + 0.25 * cosine)
 }
 
 // ─── The sky's state ────────────────────────────────────────────────────────
@@ -160,27 +172,10 @@ uniform vec3 hazeSun;
 uniform float hazeHeight;
 uniform float sunDisc;
 uniform float skyScale;
-uniform float time;
-uniform vec2 drift;
 varying vec3 vDir;
-
-float hash(vec2 p) { vec3 q = fract(p.xyx * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
-float noise(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-float fbm(vec2 p, int octaves) {
-  float v = 0.0, a = 0.5;
-  for (int i = 0; i < 6; i++) {
-    if (i >= octaves) break;
-    v += a * noise(p);
-    p = mat2(1.6, 1.2, -1.2, 1.6) * p + 7.1;
-    a *= 0.5;
-  }
-  return v;
-}
 float hg(float c, float g) { float g2 = g * g; return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5) * 0.0795774715; }
+
+${CLOUDS}
 
 vec3 preetham(vec3 dir) {
   float zenithAngle = acos(max(0.0, dir.y));
@@ -191,7 +186,8 @@ vec3 preetham(vec3 dir) {
   vec3 ratio = (betaR * rPhase + betaM * hg(cosTheta, mieG)) / (betaR + betaM);
   vec3 Lin = pow(sunE * ratio * (1.0 - Fex), vec3(1.5));
   Lin *= mix(vec3(1.0), pow(sunE * ratio * Fex, vec3(0.5)), clamp(pow(1.0 - sunDirection.y, 5.0), 0.0, 1.0));
-  return (Lin + 0.1 * Fex) * 0.04 + vec3(0.0, 0.0003, 0.00075);
+  float dusk = (1.0 - smoothstep(0.06, 0.31, sunDirection.y)) * exp(-dir.y * 3.5) * (0.75 + 0.25 * cosTheta);
+  return ((Lin + 0.1 * Fex) * 0.04 + vec3(0.0, 0.0003, 0.00075)) * (1.0 + vec3(0.58, -0.18, -0.7) * dusk);
 }
 
 void main() {
@@ -200,35 +196,24 @@ void main() {
   vec3 horizontal = normalize(vec3(dir.x, max(dir.y, 0.0), dir.z) + vec3(0.0, 1e-4, 0.0));
   vec3 col = preetham(horizontal);
   float cosSun = dot(dir, sunDirection);
-  // The sun's disc (a little over its real 0.53°) where the sky is clear.
-  float disc = smoothstep(0.99996, 0.99999, cosSun) * sunDisc;
-  // Clouds live on a plane: their texture flattens towards the horizon.
-  vec2 plane = dir.xz / max(y, 0.035) + drift * time;
-  float lit = 1.0;
-  if (cumulus > 0.0 && dir.y > 0.0) {
-    float n = fbm(plane * 1.4, 5);
-    float cover = cumulus * 0.85 + 0.08;
-    float d = smoothstep(1.0 - cover, 1.0 - cover + 0.22, n + 0.2 * (noise(plane * 0.23) - 0.5));
-    float depth = clamp((n - (1.0 - cover)) * 3.0, 0.0, 1.0);
-    vec3 cloud = cloudAmbient * 0.9 + cloudSun * (mix(0.95, 0.42, depth) + 0.9 * hg(cosSun, 0.6) * (1.0 - depth) * 4.0 * 0.5);
-    d *= smoothstep(0.0, 0.08, y);
-    col = mix(col, cloud, d);
-    lit = 1.0 - d;
-  }
-  vec3 sunColor = cloudSun * 4000.0 * lit;
-  // The overcast deck: brighter overhead, slow lumpy texture, a glow where the sun is.
-  if (overcast > 0.0) {
-    float n = fbm(plane * 0.55 + vec2(3.0, 1.0), 4);
-    float lumps = mix(0.84, 1.16, n) * mix(1.0, 0.9 + 0.2 * noise(plane * 3.1), 0.6);
-    vec3 deck = deckColor * (1.0 + 1.6 * y) / 2.6 * lumps;
-    deck += cloudSun * 0.05 * (1.0 - rain) * pow(max(cosSun, 0.0), 6.0) * (1.6 - n);
-    col = mix(col, deck, overcast);
-    sunColor *= 1.0 - smoothstep(0.35, 0.75, overcast);
-  }
-  col += sunColor * disc;
+  vec2 offset = (observer - wind * time) * 0.001;
+  float lit;
+  col = highCloud(col, horizontal, cosSun, offset);
+  col = cumulusBank(col, dir, cosSun, offset, lit);
+  if (overcast > 0.0) col = mix(col, stratus(horizontal, cosSun, offset), overcast);
+
+  // Solar radius 0.266°. Filter the limb in angular space. Keep the
+  // high-energy core out of the IBL, where it would count the sun twice.
+  float angle = length(dir - sunDirection);
+  float edge = max(0.00015, 0.5 * fwidth(angle));
+  float disc = 1.0 - smoothstep(0.00465 - edge, 0.00465 + edge, angle);
+  float aureole = 3.0 * exp(-angle * 32.0) + 0.22 * exp(-angle * 5.0);
+  col += cloudSun * (aureole + sunDisc * 1700.0 * disc) * lit * (1.0 - smoothstep(0.36, 0.85, overcast));
   // Haze over the horizon (the world's fog fades into the same colour).
   float h = dir.y <= 0.0 ? 1.0 : exp(-y / hazeHeight);
   col = mix(col, hazeColor + hazeSun * hg(cosSun, 0.7) * 12.566, h);
+  // Diffuse skylight includes neutral light scattered from the terrain.
+  if (sunDisc == 0.0) col = mix(col, vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), 0.28);
   gl_FragColor = vec4(col * skyScale, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -255,7 +240,10 @@ export function skyUniforms() {
     /** Preetham's units into the scene's. */
     skyScale: { value: 1 },
     time: { value: 0 },
-    drift: { value: new THREE.Vector2(0.004, 0.0015) },
+    wind: { value: new THREE.Vector2() },
+    observer: { value: new THREE.Vector2() },
+    cloudNoise: { value: cloudVolume() },
+    cloudSteps: { value: 12 },
   }
 }
 export type SkyUniforms = ReturnType<typeof skyUniforms>

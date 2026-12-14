@@ -9,7 +9,11 @@ import { LapPath } from '../src/renderer/replay/lapPath'
 import { makeFrame, latAt, lonAt } from '../src/renderer/replay/geo'
 import { buildPlaceholder, fittedModel } from '../src/renderer/replay/car'
 import { rigModelWheels } from '../src/renderer/replay/wheels'
-import { CarMotion } from '../src/renderer/replay/motion'
+import { brakeLight, CarMotion } from '../src/renderer/replay/motion'
+import { CONTACT_UNIFORMS, setContact } from '../src/renderer/replay/contact'
+import { Suspension, type RideSurface } from '../src/renderer/replay/suspension'
+import { RoadModel } from '../src/renderer/replay/road'
+import { circuit } from './fixtures/replayCircuit'
 
 const DEG = Math.PI / 180
 const EXIGE = CAR_PRESETS['LOTUS EXIGE']
@@ -41,7 +45,33 @@ function leftTurnLap(): ReplayLap {
   }
 }
 
-const flat = () => 0
+function onFlatTrack(motion: CarMotion, lap: LapPath) {
+  const { track } = circuit()
+  const frame = makeFrame({ south: 37, west: -79.01, north: 37.01, east: -79 })
+  const ride = new Suspension()
+  ride.fit(EXIGE, motion.contacts)
+  const world: RideSurface = { road: new RoadModel({ ...track, line: leftTurnLap(), totalDistM: 700 }, frame) }
+  world.road.setFlatHeights(new Float32Array(world.road.n))
+  const car = { preset: EXIGE, fit: null }
+  const q = new THREE.Quaternion()
+  return { state: ride, world, move(time: number) {
+    const pose = lap.pose(time)
+    ride.update(world, car, lap, time, pose, q)
+    motion.update(lap, pose, EXIGE.dynamics, ride)
+  } }
+}
+
+test('a recorded brake pedal takes priority over estimated deceleration', () => {
+  const raw = leftTurnLap(), frame = makeFrame({ south: 37, west: -79.01, north: 37.01, east: -79 })
+  const lamp = (lap: LapPath, t: number) => brakeLight(lap, t, lap.pose(t))
+  raw.car!.brake.fill(75, 200, 250)
+  const recorded = new LapPath(raw, frame, 0)
+  assert.equal(lamp(recorded, 2000), 0)
+  assert.equal(lamp(recorded, 11000), 1)
+  const estimated = new LapPath({ ...raw, car: null }, frame, 0)
+  assert.equal(lamp(estimated, 2000), 1)
+  assert.equal(lamp(estimated, 11000), 0)
+})
 
 test('a lap: curvature positive turning left, and the steering channel’s sign measured', () => {
   const path = new LapPath(leftTurnLap(), makeFrame({ south: 37, west: -79.01, north: 37.01, east: -79 }), 0)
@@ -54,15 +84,15 @@ test('a lap: curvature positive turning left, and the steering channel’s sign 
 
 test('the placeholder: wheels roll by distance, fronts steer into the turn, the body leans out and dives', () => {
   const lap = new LapPath(leftTurnLap(), makeFrame({ south: 37, west: -79.01, north: 37.01, east: -79 }), 0)
-  const car = buildPlaceholder(EXIGE, 0xff0000, null)
+  const car = buildPlaceholder(EXIGE, 0xff0000)
   const motion = CarMotion.find(car)!
   assert.ok(motion, 'rigged')
   const wheels = (motion as unknown as { wheels: Array<{ front: boolean; left: boolean; radiusM: number; spin: THREE.Object3D; steer: THREE.Object3D }> }).wheels
-  const state = motion as unknown as { roll: number; pitch: number }
+  const { state, move } = onFlatTrack(motion, lap)
 
   // In the turn: a mean front angle of 14·atan(2.3/60)/14 from the channel, the inner (left) wheel more.
   let t = lap.timeAtDist(560)!
-  motion.update(lap, t, lap.pose(t), EXIGE.dynamics, flat)
+  move(t)
   const steerOf = (w: { steer: THREE.Object3D }) => 2 * Math.asin(w.steer.quaternion.y)
   const fl = wheels.find(w => w.front && w.left)!, fr = wheels.find(w => w.front && !w.left)!, rl = wheels.find(w => !w.front && w.left)!
   assert.ok(steerOf(fl) > steerOf(fr) && steerOf(fr) > 0, `left ${steerOf(fl) / DEG}°, right ${steerOf(fr) / DEG}°`)
@@ -78,20 +108,21 @@ test('the placeholder: wheels roll by distance, fronts steer into the turn, the 
 
   // Braking at 1 g: nose down (positive about +x) by the dive gradient.
   t = lap.timeAtDist(80)!
-  motion.update(lap, t, lap.pose(t), EXIGE.dynamics, flat)
+  move(t)
   assert.ok(Math.abs(state.pitch - EXIGE.dynamics.diveDegPerG * DEG) < 0.05 * DEG, `pitch ${state.pitch / DEG}°`)
   assert.ok(Math.abs(state.roll) < 0.01 * DEG)
 
   // Paused: the same time again changes nothing; played up to a time = seeked there.
   const before = state.pitch
-  motion.update(lap, t, lap.pose(t), EXIGE.dynamics, flat)
+  move(t)
   assert.equal(state.pitch, before)
   const T = lap.timeAtDist(420)!
-  for (let s = T - 3000; s <= T; s += 1000 / 60) motion.update(lap, s, lap.pose(s), EXIGE.dynamics, flat)
-  motion.update(lap, T, lap.pose(T), EXIGE.dynamics, flat)
+  for (let s = T - 3000; s <= T; s += 1000 / 60) move(s)
+  move(T)
   const played = state.roll
   motion.rest()
-  motion.update(lap, T, lap.pose(T), EXIGE.dynamics, flat)
+  state.reset()
+  move(T)
   assert.ok(Math.abs(played - state.roll) < 1e-4 * DEG, `played ${played / DEG}°, seeked ${state.roll / DEG}°`)
 })
 
@@ -116,7 +147,7 @@ function model(names: boolean): THREE.Group {
   for (const g of tyres) {
     const base = positions.length / 3
     positions.push(...(g.attributes.position.array as Float32Array))
-    for (const i of g.index!.array as ArrayLike<number>) indices.push(base + i)
+    for (const i of g.index!.array) indices.push(base + i)
   }
   merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   merged.setIndex(indices)
@@ -152,6 +183,117 @@ for (const names of [true, false]) {
     assert.ok(rigModelWheels(fitted).ok)
   })
 }
+
+test('a scaled, reversed model lifts the full brake and wheel assembly in car metres and resets at rest', () => {
+  const fitted = fittedModel(model(true), { ...EXIGE.fit, yawDeg: 180, lengthM: 4.95 })
+  assert.ok(rigModelWheels(fitted).ok)
+  const motion = CarMotion.find(fitted)!
+  const lap = new LapPath(leftTurnLap(), makeFrame({ south: 37, west: -79.01, north: 37.01, east: -79 }), 0)
+  const { state, world, move } = onFlatTrack(motion, lap)
+  const index = motion.contacts.findIndex(c => c.z > 0 && c.x < 0)
+  const hub = fitted.getObjectByName('wheel-fr')!
+  const upright = hub.getObjectByName('steer')!
+  const centre = (node: THREE.Object3D) => node.getWorldPosition(new THREE.Vector3())
+  const before = centre(upright)
+  world.surface = (x, z) => x > 0.2 && z < -150 && z > -150.8 ? 0.065 : 0
+  move(lap.timeAtDist(150.4 - motion.contacts[index].z)!)
+  const lift = state.lift(index), after = centre(upright)
+  assert.ok(lift > 0.044)
+  assert.ok(Math.abs(after.y - before.y - lift) < 1e-6)
+  assert.ok(after.x > before.x, 'right wheel tucks in under compression')
+  assert.equal(fitted.getObjectByName('Brake_Caliper')!.parent, upright)
+  assert.ok(centre(upright.getObjectByName('spin')!).distanceTo(after) < 1e-6)
+  const tyre = new THREE.Vector4()
+  motion.contactPoint(index, tyre)
+  assert.ok(new THREE.Vector3(tyre.x, tyre.y + tyre.w, tyre.z).distanceTo(after) < 1e-6)
+  assert.equal(tyre.w, motion.contacts[index].radiusM)
+  const clone = fitted.clone(true)
+  CarMotion.find(clone)!.rest()
+  assert.ok(centre(clone.getObjectByName('wheel-fr')!.getObjectByName('steer')!).distanceTo(before) < 1e-6)
+  assert.ok(centre(upright).distanceTo(after) < 1e-6, 'the ghost owns its transforms')
+  motion.rest()
+  assert.ok(centre(upright).distanceTo(before) < 1e-6)
+})
+
+test('contact shade follows each car on a bank and vanishes when the compared car leaves', () => {
+  const root = new THREE.Group()
+  const body = buildPlaceholder(EXIGE, 0x2677ac)
+  root.add(body)
+  root.position.set(320, 18, -657)
+  root.rotation.set(0.12, -1.9, 0.09)
+  const car = { root, body, motion: CarMotion.find(body), preset: EXIGE }
+  const { uFootprint, uFromRoad, uTyreAt } = CONTACT_UNIFORMS
+  try {
+    setContact(0, car)
+    const fromRoad = uFromRoad.value[0].clone()
+    const tyre = uTyreAt.value[0]
+    const p = new THREE.Vector3(tyre.x, tyre.y, tyre.z)
+    const world = root.localToWorld(p.clone())
+    assert.ok(world.applyMatrix4(fromRoad).distanceTo(p) < 1e-6)
+    root.position.z += 10
+    setContact(1, { ...car, motion: null }, 0.6)
+    assert.equal(uFootprint.value[1].z, 0.6)
+    assert.ok(uTyreAt.value.slice(4).every(t => t.w > 0 && Math.abs(t.z) === EXIGE.wheelbaseM / 2))
+    assert.ok(!uFromRoad.value[1].equals(fromRoad))
+    assert.ok(uFromRoad.value[0].equals(fromRoad))
+    root.visible = false
+    setContact(1, car)
+    assert.equal(uFootprint.value[1].z, 0)
+    assert.equal(uFootprint.value[0].z, 1)
+  } finally {
+    setContact(0, null)
+    setContact(1, null)
+  }
+})
+
+test('the cockpit wheel turns about its inclined column, including in a cloned rig', () => {
+  const root = model(true)
+  const tilt = 15 * DEG
+  const rim = new THREE.TorusGeometry(0.15, 0.018, 8, 32).rotateX(-tilt).translate(-0.3, 0.68, -0.2)
+  // Merge the rim with a static dashboard, as in an uploaded interior.
+  const dash = new THREE.BoxGeometry(1.2, 0.25, 0.16).translate(0, 0.63, -0.56)
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(
+    [...rim.attributes.position.array, ...dash.attributes.position.array], 3))
+  geometry.setIndex([...rim.index!.array, ...Array.from(dash.index!.array, i => i + rim.attributes.position.count)])
+  const interior = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial())
+  root.add(interior)
+  const fitted = fittedModel(root, { ...EXIGE.fit, yawDeg: 180, lengthM: 4.4 })
+  assert.ok(rigModelWheels(fitted, { eyeM: EXIGE.fit.eyeM }).ok)
+  assert.equal(interior.geometry.index!.count, dash.index!.count, 'dashboard stays behind')
+  const recorded = leftTurnLap()
+  for (const car of [fitted, fitted.clone()]) {
+    const wheel = car.getObjectByName('steering-wheel')!
+    assert.equal(wheel.parent?.name, 'sprung')
+    const motion = CarMotion.find(car)!
+    const lap = new LapPath(recorded, makeFrame({ south: 37, west: -79.01, north: 37.01, east: -79 }), 0)
+    const { move } = onFlatTrack(motion, lap)
+    const t = lap.timeAtDist(550)!
+    move(t)
+    const top = new THREE.Vector3(0, Math.cos(tilt), -Math.sin(tilt)).applyQuaternion(wheel.quaternion)
+    assert.ok(top.x < -0.45, 'top of the rim travels left in this turn (model faces −z)')
+    const degrees = wheel.quaternion.angleTo(new THREE.Quaternion()) / DEG
+    if (recorded.car) assert.ok(Math.abs(degrees - lap.steeringAt(550)!) < 0.01)
+    else assert.ok(Math.abs(degrees - Math.atan(2.75 / 60) * EXIGE.dynamics.steeringRatio / DEG) < 1)
+    motion.enabled = false
+    move(t)
+    assert.ok(wheel.quaternion.equals(new THREE.Quaternion()))
+    assert.ok(motion.bodyTransform.equals(new THREE.Matrix4()))
+    recorded.car = null
+  }
+})
+
+test('an ambiguous cockpit stays intact even when its four tyres can be rigged', () => {
+  const root = model(false)
+  for (const z of [-0.2, -0.4]) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.02, 8, 32))
+    ring.position.set(-0.3, 0.68, z)
+    root.add(ring)
+  }
+  const fitted = fittedModel(root, { ...EXIGE.fit, yawDeg: 180, lengthM: 4.4 })
+  assert.ok(rigModelWheels(fitted, { eyeM: EXIGE.fit.eyeM }).ok)
+  assert.equal(fitted.getObjectByName('steering-wheel'), undefined)
+})
 
 test('a model without wheels stays static', () => {
   const root = new THREE.Group()

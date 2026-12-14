@@ -332,8 +332,8 @@ function VehicleCard({ vehicle, to, profiles, model, selected, onClick, onProfil
         )}
       </div>
       {model && (
-        <div className="garage-vehicle-model" title={model === 'none' ? 'The replay draws a placeholder shape' : model.name}>
-          3D · {model === 'none' ? 'placeholder shape' : model.name}
+        <div className="garage-vehicle-model" title={model === 'none' ? 'The replay shows a generic coupe' : model.name}>
+          3D · {model === 'none' ? 'generic coupe' : model.name}
         </div>
       )}
 

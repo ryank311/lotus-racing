@@ -6,7 +6,8 @@
 // all carry it along.
 //
 //   frame (the model's root, or the placeholder)  userData.carRig = 'frame'
-//   ├─ sprung   the body: everything the model had (matrix set by motion.ts)
+//   ├─ sprung   the body (matrix set by motion.ts)
+//   │  └─ steering-wheel   optional, turns about its inclined column
 //   └─ hub ×4   at a wheel centre, unsprung; userData.radius = tyre radius
 //      └─ steer   turns about up: calipers and the like
 //         └─ spin    rolls about the axle: tyre, rim, disc
@@ -67,8 +68,10 @@ interface Part {
   pos: Float32Array | null
   /** Vertex indices, three per triangle. */
   tri: Uint32Array | null
-  /** Per triangle: −1 the body, else wheel·2 (+1 when it steers but does not roll). */
+  /** Per triangle: −1 the body, wheel·2 (+1 if fixed), or STEERING_WHEEL. */
   owner: Int8Array | null
+  /** Reuse the welded pieces while looking for both tyres and a steering wheel. */
+  pieces?: Piece[]
 }
 
 interface Bounds { min: THREE.Vector3; max: THREE.Vector3; cx: number; cz: number; L: number; W: number; H: number }
@@ -222,13 +225,14 @@ function insideWheel(box: THREE.Box3, c: Circle, tyre: THREE.Box3, b: Bounds): b
     && (c.x > b.cx ? box.min.x >= tyre.min.x - 0.2 && box.max.x <= tyre.max.x + 0.03 : box.max.x <= tyre.max.x + 0.2 && box.min.x >= tyre.min.x - 0.03)
 }
 
-/** The connected pieces of the parts in the lower half of the car. */
-function piecesOf(parts: Part[], b: Bounds): Piece[] {
+/** Connected pieces of meshes in a region, by default the lower half of the car. */
+function piecesOf(parts: Part[], b: Bounds, region?: THREE.Box3): Piece[] {
   const all: Piece[] = []
   const low = new THREE.Box3(), v = new THREE.Vector3()
   for (const part of parts) {
     low.copy(part.mesh.geometry.boundingBox!).applyMatrix4(part.toCar)
-    if (low.min.y > b.min.y + 0.5 * b.H) continue
+    if (region ? !region.intersectsBox(low) : low.min.y > b.min.y + 0.5 * b.H) continue
+    if (part.pieces) { all.push(...part.pieces); continue }
     const pos = positions(part), tri = triangles(part), ids = pieceIds(pos, tri)
     const byId = new Map<number, Piece>()
     for (let t = 0; t < ids.length; t++) {
@@ -237,7 +241,8 @@ function piecesOf(parts: Part[], b: Bounds): Piece[] {
       piece.tris.push(t)
       for (let c = 0; c < 3; c++) { const k = tri[t * 3 + c] * 3; piece.box.expandByPoint(v.set(pos[k], pos[k + 1], pos[k + 2])) }
     }
-    all.push(...byId.values())
+    part.pieces = [...byId.values()]
+    all.push(...part.pieces)
   }
   return all
 }
@@ -287,6 +292,65 @@ function byShape(parts: Part[], b: Bounds): { circles: Circle[] } | string {
   if (problem) return problem
   gather(all, b, circles as Circle[], tyres.map(t => t!.piece.box))
   return { circles: circles as Circle[] }
+}
+
+const STEERING_WHEEL = 8  // after the four pairs of rolling and fixed wheel parts
+
+// An imported interior may be a single mesh. Look for one connected rim in
+// front of the driver's eye and fit its tilted plane (z = slope * y + z0).
+// Require a complete ring so a gauge, stalk or display stays on the dash.
+function steeringWheel(parts: Part[], b: Bounds, [x, y, z]: [number, number, number]) {
+  const region = new THREE.Box3(new THREE.Vector3(x - 0.16, y - 0.49, z + 0.16), new THREE.Vector3(x + 0.16, y - 0.06, z + 0.82))
+  const pieces = piecesOf(parts, b, region)
+  let found: { part: Part; box: THREE.Box3; centre: THREE.Vector3; axis: THREE.Vector3 } | null = null
+  for (const { box, part, tris } of pieces) {
+    const width = box.max.x - box.min.x, height = box.max.y - box.min.y
+    if (width < 0.26 || width > 0.46 || height < width * 0.78 || height > width * 1.1 ||
+        box.max.z - box.min.z > 0.25 || tris.length < 48) continue
+    const centre = box.getCenter(new THREE.Vector3())
+    if (!region.containsPoint(centre) || tris.some(t => part.owner![t] !== -1)) continue
+    const pos = part.pos!, tri = part.tri!
+    let mask = 0, count = 0, sy = 0, sz = 0, yy = 0, zz = 0, yz = 0, outer = 0
+    for (const t of tris) for (let c = 0; c < 3; c++) {
+      const k = tri[t * 3 + c] * 3
+      const dx = pos[k] - centre.x, dy = pos[k + 1] - centre.y, dz = pos[k + 2] - centre.z
+      const r = Math.hypot(dx / width, dy / height)
+      outer = Math.max(outer, r)
+      if (r < 0.4) continue
+      mask |= 1 << (Math.round(Math.atan2(dy, dx) * 8 / Math.PI) & 15)
+      sy += dy; sz += dz; yy += dy * dy; zz += dz * dz; yz += dy * dz; count++
+    }
+    if (mask !== 0xffff || outer > 0.61) continue
+    const slope = (yz - sy * sz / count) / (yy - sy * sy / count)
+    const variance = (zz - sz * sz / count - slope * (yz - sy * sz / count)) / count
+    if (!Number.isFinite(slope) || slope < -0.08 || slope > 0.84 || variance > 0.026 ** 2) continue
+    if (found) return null  // ambiguous
+    centre.z += (sz - slope * sy) / count
+    found = { part, box, centre, axis: new THREE.Vector3(0, slope, -1).normalize() }
+  }
+  if (!found) return null
+  // Include buttons, trim and paddles in this mesh, within the rim's bounds.
+  const inside = found.box.clone().expandByScalar(0.003)
+  for (const p of pieces) {
+    if (p.part !== found.part) continue
+    if (inside.containsBox(p.box)) {
+      for (const t of p.tris) p.part.owner![t] = STEERING_WHEEL
+    } else if (p.box.containsPoint(found.centre)) {
+      // The hub and spokes can be welded to the column, and through
+      // it to the whole dashboard. Take only faces in the rim's plane.
+      const pos = p.part.pos!, tri = p.part.tri!, offset = new THREE.Vector3()
+      const radius = (found.box.max.x - found.box.min.x) / 2
+      for (const t of p.tris) {
+        let corners = 0
+        for (let c = 0; c < 3; c++) {
+          offset.fromArray(pos, tri[t * 3 + c] * 3).sub(found.centre)
+          if (offset.length() < radius && Math.abs(offset.dot(found.axis)) < 0.043) corners++
+        }
+        if (corners === 3) p.part.owner![t] = STEERING_WHEEL
+      }
+    }
+  }
+  return found
 }
 
 // ─── Splitting meshes ──────────────────────────────────────────────────────
@@ -345,7 +409,7 @@ function subGeometry(source: THREE.BufferGeometry, tri: Uint32Array, list: numbe
  * model's root) and rigs them. On failure the model is left as it was. A
  * model rigged before reports its wheels again.
  */
-export function rigModelWheels(fitted: THREE.Object3D, hints: { pattern?: string } = {}): WheelReport {
+export function rigModelWheels(fitted: THREE.Object3D, hints: { pattern?: string; eyeM?: [number, number, number] } = {}): WheelReport {
   const frame = fitted.children[0]?.children[0]
   const fail = (reason: string): WheelReport => ({ ok: false, method: null, reason, wheels: [] })
   if (!frame) return fail('no model')
@@ -390,9 +454,19 @@ export function rigModelWheels(fitted: THREE.Object3D, hints: { pattern?: string
   // onto them (whole meshes where they can be, split pieces where not).
   const frameFromCar = carFromFrame.clone().invert(), unit = 1 / carFromFrame.getMaxScaleOnAxis()
   const nodes = rigFrame(frame, found.circles.map(c => ({ centre: new THREE.Vector3(c.x, c.y, c.z).applyMatrix4(frameFromCar), radius: c.r * unit })))
+  const steering = hints.eyeM && steeringWheel(parts, b, hints.eyeM)
+  const column = new THREE.Group()
+  if (steering) {
+    column.name = 'steering-wheel'
+    column.userData[RIG] = 'steering-wheel'
+    column.userData.axis = steering.axis.transformDirection(frameFromCar).toArray()
+    column.position.copy(steering.centre).applyMatrix4(frameFromCar)
+    frame.children.find(c => c.userData[RIG] === 'sprung')!.add(column)
+  }
   frame.updateMatrixWorld(true)
   const names = new Map<number, Set<string>>()
   const target = (owner: number) => {
+    if (owner === STEERING_WHEEL) return { node: column, set: new Set<string>() }
     const set = names.get(owner >> 1) ?? new Set<string>()
     names.set(owner >> 1, set)
     return { node: owner & 1 ? nodes[owner >> 1].steer : nodes[owner >> 1].spin, set }
@@ -413,7 +487,7 @@ export function rigModelWheels(fitted: THREE.Object3D, hints: { pattern?: string
       if (owner < 0) continue
       const piece = mesh.clone(false)
       piece.geometry = subGeometry(mesh.geometry, part.tri!, list)
-      piece.name = `${label} (${CORNERS[owner >> 1]})`
+      piece.name = `${label} (${owner === STEERING_WHEEL ? 'steering' : CORNERS[owner >> 1]})`
       mesh.parent!.add(piece)
       const { node, set } = target(owner)
       node.attach(piece)

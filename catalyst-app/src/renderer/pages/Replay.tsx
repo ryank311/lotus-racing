@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, msToLap } from '../api'
 import { NavLink, useNavigation, useRoute } from '../navigation'
-import { routeUrl, segment } from '../routes'
+import { REPLAY_CAMERAS as VIEWS, routeUrl, segment, type ReplayCamera as CameraView } from '../routes'
 import { useResource } from '../useResource'
 import { startLabel } from '../components/reviewTimeline'
 import { SessionPicker } from '../components/SessionPicker'
@@ -32,10 +32,8 @@ import { TrackDebugPanel, TrackDebugReadout, useTrackDebug } from '../replay/Tra
 import { isTextEntry } from '../replay/flyCamera'
 import '../replay/replay.css'
 
-// The cameras, in the order C cycles them; Both cars only with a compared car.
-const VIEWS = ['chase', 'driver', 'garmin', 'both'] as const
-type CameraView = typeof VIEWS[number]
-const VIEW_NAMES: Record<string, string> = { chase: 'Chase', driver: 'Driver', garmin: 'Garmin', both: 'Both cars' }
+// Both cars is available when comparing laps.
+const VIEW_NAMES: Record<CameraView, string> = { chase: 'Chase', driver: 'Driver', garmin: 'Garmin', both: 'Both cars', trackside: 'Trackside' }
 const camerasFor = (compared: boolean, view: ReplayView): CameraView[] => VIEWS.filter(v => v !== 'both' || compared || view === 'both')
 const nextView = (views: CameraView[], view: ReplayView): ReplayView => views[(views.indexOf(view as CameraView) + 1) % views.length]
 // Another driver's car, line and handle (Analysis's second driver colour: clear of the ghost's cyan and the speed ramp).
@@ -144,7 +142,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
 
   const viewParam = params.get('view')
   // Racing another driver, both cars stay in frame unless a camera was chosen.
-  const view: ReplayView = viewParam === 'driver' || viewParam === 'garmin' || viewParam === 'both' || viewParam === 'chase' ? viewParam : rivalRef ? 'both' : 'chase'
+  const view: ReplayView = VIEWS.find(v => v === viewParam) ?? (rivalRef ? 'both' : 'chase')
   const [debugOrbit, setDebugOrbit] = useState(false)
   // The track debug's free camera (TrackDebugPanel): over any chosen camera until turned off.
   const [fly, setFly] = useState(false)
@@ -264,7 +262,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
           return await buildWorld(track, terrain, latestLap.current!, maxAnisotropy, status)
         } catch (error) {
           if (!terrain) throw error
-          console.warn('[replay] terrain build failed, using flat ground:', error)
+          console.warn('[replay] terrain build failed, estimating ground from lap elevations:', error)
           terrainError = error instanceof Error ? error.message : String(error)
           return buildWorld(track, null, latestLap.current!, maxAnisotropy, status)
         }
@@ -286,7 +284,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
             modelError = error instanceof Error ? error.message : String(error)
             console.warn('[replay] track model unusable, using public data:', error)
             built = await buildPublic()
-            built.note = `The ${trackModelLabel(match.model)} track could not be loaded (${modelError}); showing public data.`
+            built.note = `The ${trackModelLabel(match.model)} track could not be loaded (${modelError}). ${built.note ?? 'Showing public data.'}`
           }
         } else built = await buildPublic()
       } finally {
@@ -365,7 +363,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
     })().catch(error => {
       if (cancelled) return
       engine.setCar(preset, null, null)
-      setModelStatus(`${model.name} could not be loaded (${error instanceof Error ? error.message : String(error)}); showing the placeholder.`)
+      setModelStatus(`${model.name} could not be loaded (${error instanceof Error ? error.message : String(error)}). Showing a generic coupe.`)
       setCarReady(true)
     })
     return () => { cancelled = true }
@@ -419,7 +417,7 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
     })().catch(error => {
       if (cancelled) return
       engine.setRival({ preset: rivalPreset, model: null, fit: null, color: RIVAL_COLOR, name: rivalName })
-      setRivalStatus(`${rivalModel.name} could not be loaded (${error instanceof Error ? error.message : String(error)}); ${rivalName}’s car is the placeholder.`)
+      setRivalStatus(`${rivalModel.name} could not be loaded (${error instanceof Error ? error.message : String(error)}). Showing a generic coupe for ${rivalName}.`)
       setRivalReady(rivalCarKey)
     })
     return () => { cancelled = true }
@@ -584,12 +582,13 @@ export function Replay({ refreshTick }: { refreshTick: number }) {
         </label>}
         {alignment && (alignment.lap || alignment.lane.on) && <p className="muted small">{alignmentNote(alignment, ghostLabel, !!rivalRef, lapPath?.lap.lap === 'optimal')}</p>}
         <CoachingToggles coaching={coaching} />
-        <p className="muted small replay-keys">Space plays and pauses · ← → step a second (⇧ five) · C cycles chase, driver and Garmin cameras{ghostPath ? ' and both cars' : ''} · drag the view to look around (chasing: orbit; wheel or pinch zooms) · double-click resets · N flies the camera (track debug){ghostPath ? ` · [ ] move ${rivalRef ? `${ghostLabel}’s car` : 'the ghost'} alone a tenth (⇧ a second)` : ''}</p>
+        <p className="muted small replay-keys">Space plays and pauses · ← → step a second (⇧ five) · C cycles cameras · {view === 'trackside' ? 'Trackside follows the car automatically' : 'drag to look around · wheel or pinch to zoom in chase · double-click to reset'} · N flies the camera (track debug){ghostPath ? ` · [ ] move ${rivalRef ? `${ghostLabel}’s car` : 'the ghost'} alone a tenth (⇧ a second)` : ''}</p>
         {world?.edges && <p className="muted small">Road edges: {world.edges.applied ? `from the aerial photo (${Math.round(world.edges.found * 100)}% of the lap; the tarmac centre sits ${Math.abs(world.edges.medianShiftM).toFixed(1)} m ${world.edges.medianShiftM >= 0 ? 'left' : 'right'} of Garmin’s line, typically)` : `±${((scene?.track.widthM ?? 10) / 2).toFixed(1)} m around Garmin’s line`}{world.trees ? ` · ${world.trees.toLocaleString()} trees from the photo` : ''}</p>}
       </section>}
       {engine && lapPath && scene && <TrackDebugPanel engine={engine} debug={trackDebug} fly={fly} onFly={setFly} corners={scene.track.corners}
         place={[shortTrackName(scene.track.trackName), scene.track.configName].filter(Boolean).join(' · ')} session={scene.sessionGuid} lapLabel={lapPath.lap.label} />}
       {scene && <CarPanel scene={scene} preset={preset} model={model} status={modelStatus}
+        inferredBrakes={!!lapPath && (!lapPath.hasChannel('brake') || (!!rivalRef && !!ghostPath && !ghostPath.hasChannel('brake')))}
         rival={rivalRef && rivalVehicle ? { driver: ghostLabel!, vehicle: rivalVehicle, preset: rivalPreset, model: rivalModel, status: rivalStatus } : null} />}
       {scene && look && engine && <ConditionsPanel engine={engine} scene={scene} look={look} units={units}
         weather={weather} onWeather={value => { setWeather(value); store(WEATHER_KEY, value) }}
@@ -609,13 +608,13 @@ const ALIGN_CHOICES = ['on', 'off'] as const
 const GRAPHICS_KEY = 'catalyst:replay-graphics'
 const GRAPHICS_CHOICES = ['auto', 'high', 'medium', 'low'] as const
 type GraphicsChoice = typeof GRAPHICS_CHOICES[number]
-const WEATHER_NAMES: Record<WeatherChoice, string> = { auto: 'Auto', sunny: 'Sunny', overcast: 'Overcast', wet: 'Wet' }
+const WEATHER_NAMES: Record<WeatherChoice, string> = { auto: 'Auto', sunny: 'Sunny', golden: 'Golden hour', overcast: 'Overcast', wet: 'Wet' }
 const GRAPHICS_NAMES: Record<GraphicsChoice, string> = { auto: 'Auto', high: 'High', medium: 'Medium', low: 'Low' }
 const GRAPHICS_TITLES: Record<GraphicsChoice, string> = {
   auto: replayProfile().constrained ? `Low on this device (${replayProfile().reason}): it has the least memory to spare` : 'High, stepping down to Medium if the frame rate drops',
-  high: 'Grass out to 60 m, sharp shadows near and far',
-  medium: 'Less grass, softer shadows, for slower graphics',
-  low: 'No grass, smaller shadows, the Garmin lens without smoothing: for a small memory budget (iPhone and iPad)',
+  high: replayProfile().constrained ? 'Dense grass and sharp shadows' : 'Dense grass, sharp shadows, local reflections and camera effects',
+  medium: 'Lighter grass, softer shadows and sky reflections',
+  low: 'Textured grass, smaller shadows and a lighter Garmin lens for devices with limited memory',
 }
 
 function readStored<T extends string>(key: string, choices: readonly T[], fallback: T): T {
@@ -663,7 +662,7 @@ function ConditionsPanel({ engine, scene, look, units, weather, onWeather, graph
     c?.humidityPct != null ? `${Math.round(c.humidityPct)}% humidity` : null,
     c && c.surface !== 'unknown' ? `${c.surface} track` : null,
   ].filter(Boolean).join(' · ')
-  const sun = `Sun ${Math.round(look.sun.elevationDeg)}° up in the ${compass(look.sun.azimuthDeg)}${c?.localStart ? ` at ${c.localStart.slice(11, 16)}` : ''}`
+  const sun = `Sun ${Math.round(look.sun.elevationDeg)}° up in the ${compass(look.sun.azimuthDeg)}${weather !== 'golden' && c?.localStart ? ` at ${c.localStart.slice(11, 16)}` : ''}`
   // The level Auto picked: re-rendered only when it changes, not every frame.
   const level = useFrameValue<FrameState['quality'] | null>(engine, frameQuality, null)
   return <section className="replay-panel replay-conditions">
@@ -673,7 +672,7 @@ function ConditionsPanel({ engine, scene, look, units, weather, onWeather, graph
       <div>{WEATHER_CHOICES.map(v => <button key={v} type="button" className={weather === v ? 'on' : ''} aria-pressed={weather === v} onClick={() => onWeather(v)}
         title={v === 'auto' ? `As the session ran: ${session}` : undefined}>{WEATHER_NAMES[v]}</button>)}</div>
     </div>
-    <p className="muted small">{weather === 'auto' ? session : `${look.label}, instead of: ${session}`}. {sun}.</p>
+    <p className="muted small">{weather === 'auto' ? session : `${look.label} preview · Recorded conditions were ${session}`}. {sun}.</p>
     <div className="replay-view-switch" role="group" aria-label="Graphics">
       <span>Graphics</span>
       <div>{GRAPHICS_CHOICES.map(v => <button key={v} type="button" className={graphics === v ? 'on' : ''} aria-pressed={graphics === v} onClick={() => onGraphics(v)}
@@ -932,7 +931,7 @@ function Transport({ engine, lap, scene, view, views, onView, fullscreen, onFull
     {compared && comparing && <ComparedClock engine={engine} frames={frames} car={compared} />}
     <div className="replay-rates replay-cameras" role="group" aria-label="Camera" title="Camera (C cycles)">
       {views.map(v => <button key={v} type="button" className={view === v ? 'on' : ''} aria-pressed={view === v} onClick={() => onView(v)}
-        title={v === 'both' ? 'Keeps your car and the other in view' : undefined}>{VIEW_NAMES[v]}</button>)}
+        title={v === 'both' ? 'Keeps your car and the other in view' : v === 'trackside' ? 'Watch your car pass from fixed cameras around the track' : undefined}>{VIEW_NAMES[v]}</button>)}
     </div>
     <button type="button" className="replay-fullscreen" onClick={onFullscreen} aria-pressed={fullscreen}
       aria-label={fullscreen ? 'Exit full screen' : 'Full screen'} title={fullscreen ? 'Exit full screen (F or Esc)' : 'Full screen (F)'}>
@@ -1052,14 +1051,18 @@ function ComparedClock({ engine, frames, car }: { engine: ReplayEngine; frames: 
 // Another driver's car: the shared library's model for their vehicle (the Garage assigns one per car), with its preset.
 interface RivalCarInfo { driver: string; vehicle: ReplayVehicle; preset: CarPreset; model: CarModel | null; status: string }
 
-function CarPanel({ scene, preset, model, status, rival }: { scene: ReplayScene; preset: CarPreset; model: CarModel | null; status: string; rival: RivalCarInfo | null }) {
+function CarPanel({ scene, preset, model, status, rival, inferredBrakes }: {
+  scene: ReplayScene; preset: CarPreset; model: CarModel | null; status: string; rival: RivalCarInfo | null; inferredBrakes: boolean
+}) {
   const garage = scene.vehicle.guid ? `/garage/${segment(scene.vehicle.guid)}` : routeUrl('/garage', { vehicle: scene.vehicle.key })
   return <section className="replay-panel replay-car">
     <span className="review-eyebrow">Car</span>
-    <p className="muted small">3D model: {model ? model.name : `placeholder shape (${preset.name} size)`} · <NavLink to={garage}>Change in Garage</NavLink></p>
+    <p className="muted small">3D model: {model ? model.name : `generic coupe (${preset.name} size)`} · <NavLink to={garage}>Change in Garage</NavLink></p>
     {status && <p className="small" role="status">{status}</p>}
-    {rival && <p className="muted small"><i className="replay-swatch rival" /> {rival.driver}’s {[rival.vehicle.make, rival.vehicle.model].filter(Boolean).map(v => titleCase(v)).join(' ') || 'car'}: {rival.model ? rival.model.name : `placeholder shape (${rival.preset.name} size)`}
+    {rival && <p className="muted small"><i className="replay-swatch rival" /> {rival.driver}’s {[rival.vehicle.make, rival.vehicle.model].filter(Boolean).map(v => titleCase(v)).join(' ') || 'car'}: {rival.model ? rival.model.name : `generic coupe (${rival.preset.name} size)`}
       {rival.vehicle.key && <> · <NavLink to={routeUrl('/garage', { vehicle: rival.vehicle.key })}>Model in Garage</NavLink></>}</p>}
     {rival?.status && <p className="small" role="status">{rival.status}</p>}
+    <p className="muted small">Suspension movement is estimated from the lap, track surface and car preset.
+      {inferredBrakes && ' Where pedal data is missing, brake lights indicate strong deceleration.'}</p>
   </section>
 }

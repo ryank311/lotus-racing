@@ -441,7 +441,7 @@ chunks as videos; the server checks the glTF header and JSON chunk.
 **Garage → a car → 3D model** (`pages/GarageCarModel.tsx`, the default tab of
 `/garage/<vehicle>`; `?tab=files` is the car's context files) picks the model
 the replay draws for that vehicle: any model of the library, or none (the
-placeholder shape at the car's real size). Choosing one makes it the
+generic coupe scaled to the car's dimensions). Choosing one makes it the
 vehicle's only model: `assign` adds the key to its `matches` and removes it
 from every other model's, in one write (several matching models, as hand-
 copied files can leave, resolve to the newest; `carModelFor` in
@@ -680,25 +680,28 @@ it is not yours, else the driver's name, or Ghost), with **Side by side**
 from their starts). Before its start it waits on the line; past its finish
 it leaves the track. [ and ] move it alone a tenth (⇧ a second).
 
-**Both cars** (a fourth camera, with a compared car, and the one a lap
-raced against another driver starts on): behind the pair along
-your car's heading, looking between them, back far enough that a sphere
-round both fits the view and higher as they part (near top-down 80 m apart);
-the cars are followed exactly while the framing eases. From about 90 m apart
+**Both cars** opens automatically for a race against another driver. It
+follows the pair along your car's heading, keeping both in frame and
+moving higher as they part (near top-down 80 m apart). From about 90 m apart
 it slides back to following your car, which it does alone past 150 m (or
 with the other car off track). Drag to turn around them and tilt, wheel or
 pinch to zoom.
 
-Space plays and pauses, ← → step a second (⇧ five), C cycles the cameras:
-chase, the driver's seat, the Garmin camera and, with a ghost, both cars. Playback runs in real
-time; scrub to any point (the scrub bar marks each corner's apex). The view fills the window's height,
-with the transport (play, scrub bar, time, the Chase / Driver / Garmin (/ Both cars)
-switch and full screen; with a compared car a second row for its clock and the cameras) over its bottom edge like a video player's; it
-fades while the lap plays and the pointer rests, and comes back on any
-movement. On phones it sits just below the view instead. The full-screen
-button (or F) uses the browser's own full screen, on desktop and iPad;
-Escape or F leaves. Where a page element cannot go full screen (Safari on
-iPhone) the player fills the window instead.
+**Trackside** follows your car from fixed cameras around the circuit. Each
+shot lasts about four seconds. The camera pans and zooms through the pass,
+leaving room ahead of the car. Its position depends on the lap time and the
+ground profile. Seeking back to a pass brings back the same camera. There
+are no drag and zoom controls in this view.
+
+Space plays and pauses. ← → step a second (⇧ five). C cycles Chase,
+Driver, Garmin, Both cars (when comparing) and Trackside. Scrub to any
+point using the bar, which marks each corner's apex. The transport includes
+the clock, camera selector and full-screen button. It overlays the bottom
+of the view, with a second row when comparing. During playback it fades
+when the pointer rests and returns on movement. On phones it sits just
+below the view. The full-screen button (or F) uses the browser's own full
+screen on desktop and iPad. Escape or F leaves. Where a page element
+cannot go full screen (Safari on iPhone) the player fills the window.
 
 While the replay loads, a loading screen covers the view: a ring that fills
 as the session and lap, the track, the car and the GPU preparation finish,
@@ -770,26 +773,25 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   found on about half the lap; its centre sits a median 0.4 m from Garmin's
   line and up to 3 m. Heights across the road come from `sampleTerrain`
   (the 1 m lidar), a running median (drops spikes such as a bridge deck)
-  and smoothing. Edge lines, kerbs on the inside of each corner's apex and
-  a chequered start/finish line sit on top.
+  and smoothing. The generated road has aggregate, a worn groove, visible
+  shoulders, edge lines, raised kerbs at the inside of each corner and a
+  chequered start/finish line. VIR uses yellow and green kerbs.
 - `terrain.ts`: the 1,400 px grid as one vertex buffer drawn in culled tiles,
   the photo draped on it, pressed just under the road and its verges and
   eased back to the lidar over a few metres, and a skirt down to a wide
-  ground plane. `trees.ts` scatters low-poly trees where the photo is
-  forest, at least 15 m off the tarmac.
-- `lapPath.ts`, `engine.ts`: the lap by lap time, positions lightly smoothed,
-  heading from the path over ±3 m. The car's height, pitch and roll come from
-  the road surface under its four wheels. The chase camera follows the car's
-  position exactly and eases only its heading and height; the driver's camera
-  sits at the model's eye point looking 4° down at the road (FOV 70°, wider
-  on a tall phone screen).
-  Resolution adapts to hold 50–60 fps; the WebGL context is restored after
-  a loss (on a constrained device, below, the scene is built again in a new
-  engine: its textures are on the GPU only); everything is disposed when you
-  leave.
+  ground plane. `trees.ts` places four varieties of instanced trees over
+  forest in the aerial photo, at least 15 m off the tarmac. Each canopy
+  uses a pair of textured cutouts with a shared crown shape for lighting.
+- `lapPath.ts` and `engine.ts` preserve the lap time, position and heading
+  along the measured line. The chase camera eases its heading and height.
+  The driver's eyes stay with the seat, with some head stabilization over
+  bumps. The Garmin camera moves with the windscreen.
+  Resolution adapts to target 50–60 fps. WebGL context loss triggers a
+  rebuild on constrained devices, which keep their textures on the GPU
+  only. Leaving the replay releases the scene.
 - `car.ts`: the model for the session's car is the one chosen for its
   vehicle key in the Garage (`carModelFor`: of several matching, the newest),
-  else a low-poly car at the real dimensions. A model is centred, turned
+  else a generic coupe scaled to the preset. A model is centred, turned
   (yaw), scaled to its length and nudged (offset) by its fit, including the
   Garmin camera's mount, tilt and lens (`dashcamM`, `dashcamPitchDeg`,
   `dashcamFovDeg`) and the data collector's position (`gpsM`; absent, the
@@ -799,35 +801,54 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   its line, as it was; the racing and ghost lines stay on the GPS track. The
   page's Car panel only names
   the model, with **Change in Garage** (`/garage/<vehicle>`); choosing and
-  fitting happen there. Glass is drawn as plain tinted transparency
-  (transmission would render the scene twice). The car reflects the session's
-  own sky over the woods and ground around the track (`atmosphere.ts`), the
-  same environment that lights the world, so it sits in the scene's light.
-- `weather.ts`, `sun.ts`: the session's look. The sun stands where it stood
-  ten minutes into the session (NOAA's solar position, from the start in UTC
-  and the track's latitude and longitude; at least 4° up, so a dusk session
-  still reads). Garmin's weather text sets the sky: fair and clear a few
-  cumulus; mostly clear and partly cloudy more; mostly cloudy cumulus under a
-  broken deck; cloudy and overcast a full grey deck; mist, drizzle and rain a
-  darker deck, haze and a wet surface. Visibility (the haze) comes from the
-  text and the humidity (VIR's humid summers are hazy; mist is ~2.5 km). The
-  surface is the session's (wet, damp or dry; mist leaves it damp); the wind
-  sways the grass.
-- `sky.ts`, `atmosphere.ts`: the light. The sky is Preetham's clear sky (as
-  three's Sky addon) with fair-weather cumulus, an overcast deck that covers
-  it (brighter overhead, lumpy, with a glow where the sun is) and horizon
-  haze. The same model is integrated on the CPU for the sky's irradiance, the
-  sun's strength and colour (about 5:1 direct to diffuse with a high sun,
-  less low down and in haze), the haze colour and the exposure, so the drawn
-  sky and the light agree. Units: a white level surface under a clear sky
-  reads 1; an overcast deck gives 30 % of that (rain cloud less) and the
-  exposure adapts most of the way, as a camera does. An environment map of
-  the sky over a ring of woods and the ground lights every material (no
-  hemisphere light) and gives the reflections, the wet track's included.
-  Tone mapping is AgX with a little more contrast and saturation (a camera's
-  standard profile). The world's haze is applied in linear light before tone
-  mapping (height-thinned, glowing towards the sun); other materials take
-  three's fog set to match.
+  fitting happen there. Tinted glass becomes clearer in the onboard views.
+- `contact.ts` shades the road, kerbs and grass under each car. A tyre's
+  shadow follows the upright and fades as the wheel leaves the ground.
+  Blades of grass flatten beneath the contact patch.
+- `coupe.ts` builds the fallback car, including its cockpit, moving
+  steering wheel, mirrors and speedometer. The ghost shares the main
+  car's geometry and has its own wheel and body transforms.
+- `suspension.ts` samples the surface at each wheel, including the raised
+  kerbs on generated circuits. The tyre footprint can bridge a narrow
+  groove. Four wheel masses, springs and dampers support a common body.
+  Braking dive and cornering roll use some of the available travel, so
+  the bump stops engage earlier at a loaded wheel. The car preset sets
+  ride frequency, damping and lean per g. Wheel travel, tyre deflection
+  and camber are visual estimates. The solver runs at 240 Hz in lap time
+  and reconstructs up to two seconds of history when seeking. It changes
+  neither the racing line nor the timing used for coaching.
+- `wheels.ts` and `motion.ts` move the hub assemblies and turn the front
+  wheels. Where the model has a distinct steering wheel, the rim and
+  spokes rotate around its column. A recorded steering channel takes
+  priority over the estimate from curvature and wheelbase. Brake lamps
+  use the recorded pedal, including an explicit zero. Without a pedal
+  channel, sustained deceleration triggers the lamps. Models without
+  separable wheels still follow the sprung body over the road.
+- `weather.ts` and `sun.ts` use the circuit location and the time ten minutes
+  into the session to position the sun. A minimum elevation of 4° preserves
+  visibility. Garmin's description, humidity and temperature determine
+  cloud cover, rain and visibility. Recorded surface conditions take
+  precedence over estimates from rain, drizzle or mist.
+- `sky.ts`, `clouds.ts` and `atmosphere.ts` combine the Preetham sky model
+  with drifting layers of cloud. Sunlight, cloud shading, height-dependent
+  haze and the reflection environment share a sun direction. The renderer
+  filters the sky over surrounding woodland and ground for ambient lighting
+  and reflections. AgX tone mapping rolls off bright highlights.
+- `precipitation.ts` draws wind-driven rain and tyre spray. A wet road can
+  produce spray after the rain stops. In onboard views, `surfaces.ts`
+  draws water beads on the outer panes of models with transparent glass.
+  Droplets, wind and clouds follow the lap clock, including pause, slow
+  motion and seeking.
+- `reflections.ts` adds local reflections on High. Exterior views update
+  one face of a cube around the car per moving frame, refreshing all six
+  after large jumps. Driver view renders a wider view behind the car
+  for reflective mirrors, including a solid rival. A wet road reflects
+  nearby structures and cars across the contact plane under the tyres.
+  The reflection fades where the road curves away from that plane.
+- `trackside.ts` selects the camera positions. `photography.ts` adds
+  contact shading, highlight glow and a short shutter effect on High.
+  Trackside also focuses on the passing car. Pausing or enabling reduced
+  motion stops motion blur. Garmin keeps its calibrated lens.
 - `shadows.ts`: the sun's shadows in three maps. The sun's own map follows the
   car and holds only the cars (24 m, drawn every frame); a region map (300 m
   ahead of the camera, snapped to whole texels in the light's frame so edges
@@ -838,28 +859,15 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   their own and read only by the world's shaders. Overcast shadows are soft
   and faint; under a full deck the maps stop drawing. Car glass casts and
   takes no shadow.
-- `surfaces.ts`: the world's shading on three's standard material, by kind
-  (`acTrack.ts` `surfaceKindOf`, from the Assetto Corsa material names):
-  tarmac gets a fine procedural aggregate close up (gone by ~30 m and before
-  its texels shrink below a pixel) and patchy macro variation; kerbs, lines
-  and plain concrete keep their own texture; turf replaces the aerial photo's
-  smeared close-up texels with a procedural turf (lush, dark and straw greens
-  mixed by world noise at three scales, matched to the photo's softened
-  brightness, only where the photo is grassy: green over red and saturated,
-  so not sand, gravel or clay), a fine tuft mottle, patches of lighter,
-  yellower tips, and faint mowing stripes (lanes 2.4 m wide that look lighter
-  or darker by which way they are seen from, each field of about 150 m mown
-  its own way or not at all, fading before they could alias). With the grass
-  field (High and Medium) the turf near the camera is a carpet of short
-  blades looked into along the view (a parallax march of six steps through
-  two grids of tiny blades turned apart, like shells in one pass), fading to
-  its mean colour where its blades get smaller than a pixel. Wet: tarmac
-  darker and glossy with a few ragged pools on level ground, kerbs and grass
-  darker, everything reflecting the sky. Textures are generated at startup (no
-  assets).
+- `surfaces.ts` shades tarmac, paint, kerbs, grass, foliage and other objects
+  by surface kind. The asphalt uses a packed relief and colour map, with
+  patchy roughness, wear and ripples in pools on relatively flat ground.
+  The grass draws its colour from the terrain, with clumps, short blades,
+  dry tips and directional mowing stripes. See [material sources and
+  renderer checks](docs/replay-materials.md).
 - `grass.ts`, `grassTiles.ts`: a dense field of grass blades around the
-  camera on a track model's turf, after Ghost of Tsushima's grass and
-  SimonDev's three.js grass. The ground around the camera is drawn from above
+  camera on both generated and imported circuits, inspired by SimonDev's
+  three.js grass and Ghost of Tsushima's grass. The ground around the camera is drawn from above
   into a small float map (height, how grassy, brightness), again before the
   field could reach past it (High: 1024² over 180 m): nothing grows on
   tarmac, kerbs, sand, clay or under buildings. A mask of it per 2 m tile
@@ -871,8 +879,8 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   on Medium four (to 34 m). A tile's blades are blue noise (best candidate,
   every first n spread evenly), mirrored and turned by the tile, so no rows
   line up; each blade drops out by its rank as the density falls with
-  distance (1,400 per m² near the camera on High, fewer and wider further
-  out, never under a pixel and a half), so a tile that changes tier keeps
+  distance (1,550 per m² close to the camera on High, fewer and slightly
+  wider further out). A tile changing tier retains
   its blades, and each eases into the next tier's shape before it does.
   Blades take their height (4–14 cm), lean, turn and shade from hashes and
   two noise samples turned apart (tufts of 30–50 cm with no grid), turn
@@ -880,10 +888,8 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   root and yellow-green at the tip in the ground's own turf colour, sway with
   the session's wind in gusts that roll across the field, take the shadows
   (one filtered tap a map) and cast none, and are drawn before the world so
-  the turf behind them is never shaded. On the MacBook Pro's Radeon Pro 560X
-  at 1.75 × the field costs about 1.2 ms of GPU time on High (the turf's
-  carpet and stripes another 0.4) and 0.1–0.2 ms of CPU a frame; Low has
-  neither the blades nor the carpet, only the turf's stripes and patches.
+  the turf behind them is never shaded. Low keeps the ground texture
+  and colour variation without drawing individual blades.
 
 **Align to track** (the "On the track" panel, on by default, remembered in
 this browser; `replay/align.ts`): the Catalyst's GNSS is uncorrected, and its
@@ -909,8 +915,10 @@ options off to see recorded GPS. At VIR the off-road part of a lap drops from a 
 7 m, and the position across the road agrees better with Garmin's own
 camera-based `lateral_position` (median difference 1.65 m → 1.02 m).
 
-Without terrain (offline, or USGS failed) the road follows the lap's GPS
-altitude over flat ground, with a note. The first visit to a circuit waits
+Without a track model or terrain data, the road follows the lap's GPS
+altitude. The surrounding ground interpolates those elevations between
+stretches of track. The view labels this estimate and the illustrative
+distant tree line. The first visit to a circuit waits
 for the server's terrain build ("Building VIR terrain from USGS elevation
 data…", about 2 minutes); later visits load in a second or two.
 
@@ -975,17 +983,18 @@ footage with **Chase**. Switch lane placement on and off at the same time.
 The readout estimates body clearance using half the car's width. It cannot
 establish exact tyre contact or account for inaccuracies in the model's edges.
 
-**Weather and light** (panel under the view): the session's weather, with the
-start time and the sun's height and direction; **Weather: Auto | Sunny |
-Overcast | Wet** shows the session's own look or one of the others at the same
-time of day, and **Graphics: Auto | High | Medium | Low** trades grass, shadow
-resolution and the far shadow map for frame rate (Auto starts on High and steps
-to Medium only once the resolution has come down to 1.25 × and the frame rate
-still drops below 45; Low has no grass blades, small shadows and the Garmin lens
-without multisampling). Both are remembered in this browser. On the MacBook
-Pro's Radeon Pro 560X at 1.25 × resolution the AC track draws chase in about
-6 ms of GPU time, the driver's view in 8 and the Garmin view (lens pass
-included) in 11.
+**Weather and light** in the panel below the replay defaults to **Auto**.
+**Sunny**, **Overcast** and **Wet** preview conditions at the session's
+time of day. **Golden hour** previews evening sunlight about 7° above
+the horizon on the same date. Previews leave the recording unchanged.
+
+**Graphics** defaults to **Auto**, which starts on High on standard devices
+and Low on constrained ones. As frame rate falls, Auto can lower
+resolution and detail. **High** adds denser blades, distant shadows and,
+on standard devices, local reflections and camera effects. **Medium**
+keeps lighter grass and shadows with sky reflections. **Low** uses
+textured ground, smaller shadows and no Garmin lens multisampling.
+The browser remembers both your weather and graphics selections.
 
 **iPhone and iPad** (`replay/budget.ts`): every browser there is WebKit, and a
 tab over its memory budget is reloaded ("A problem repeatedly occurred"); the

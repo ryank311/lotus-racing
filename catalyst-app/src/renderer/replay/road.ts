@@ -108,11 +108,12 @@ export class RoadModel {
     return Math.floor(x / RoadModel.CELL) * 100003 + Math.floor(z / RoadModel.CELL)
   }
 
-  /** The nearest station within ~2 cells (32 m), or -1. */
-  nearest(x: number, z: number): number {
+  /** The nearest station within the search area (default ~32 m), or -1. */
+  nearest(x: number, z: number, reachM = 32): number {
+    const cells = Math.ceil(reachM / RoadModel.CELL)
     const cx = Math.floor(x / RoadModel.CELL), cz = Math.floor(z / RoadModel.CELL)
     let best = -1, bestD = Infinity
-    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+    for (let i = -cells; i <= cells; i++) for (let j = -cells; j <= cells; j++) {
       const list = this.cells.get((cx + i) * 100003 + cz + j)
       if (!list) continue
       for (const s of list) {

@@ -20,7 +20,7 @@ const WOODS_ALBEDO = new THREE.Color(0.045, 0.06, 0.035)
 // ∫ (1 + 1.6 cos θ) / 2.6 · cos θ dω: the deck's irradiance per unit zenith radiance.
 const DECK_IRRADIANCE = (Math.PI + 1.6 * 2 * Math.PI / 3) / 2.6
 // Scene-referred middle grey for a fully adapted exposure.
-const KEY = 1.15
+const KEY = 1.44
 
 // The picture's look: AgX (photographic highlight roll-off, no hue skew)
 // with a little more contrast and saturation than its neutral base, like a
@@ -42,9 +42,9 @@ vec3 CustomToneMapping( vec3 color ) {
   color = clamp( ( log2( max( color, 1e-10 ) ) - AgxMinEv ) / ( AgxMaxEv - AgxMinEv ), 0.0, 1.0 );
   color = agxDefaultContrastApprox( color );
   // The look: a touch of contrast (power) and saturation.
+  color = pow( max( color, 0.0 ), vec3( 1.13 ) );
   float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
-  color = pow( max( color, 0.0 ), vec3( 1.16 ) );
-  color = luma + 1.22 * ( color - luma );
+  color = luma + 1.11 * ( color - luma );
   color = AgXOutsetMatrix * color;
   color = pow( max( vec3( 0.0 ), color ), vec3( 2.2 ) );
   return clamp( LINEAR_REC2020_TO_LINEAR_SRGB * color, 0.0, 1.0 );
@@ -73,9 +73,9 @@ export function toneMapped(color: THREE.Color, exposure: number): THREE.Color {
     return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
   }
   v.set(curve(v.x), curve(v.y), curve(v.z))
+  v.set(Math.max(0, v.x) ** 1.13, Math.max(0, v.y) ** 1.13, Math.max(0, v.z) ** 1.13)
   const luma = 0.2126 * v.x + 0.7152 * v.y + 0.0722 * v.z
-  v.set(Math.max(0, v.x) ** 1.16, Math.max(0, v.y) ** 1.16, Math.max(0, v.z) ** 1.16)
-  v.set(luma + 1.22 * (v.x - luma), luma + 1.22 * (v.y - luma), luma + 1.22 * (v.z - luma))
+  v.set(luma + 1.11 * (v.x - luma), luma + 1.11 * (v.y - luma), luma + 1.11 * (v.z - luma))
   v.applyMatrix3(M_OUTSET)
   v.set(Math.max(0, v.x) ** 2.2, Math.max(0, v.y) ** 2.2, Math.max(0, v.z) ** 2.2).applyMatrix3(M_2020_SRGB)
   // Encoded as the screen shows it: three mixes its fog into the encoded colour.
@@ -100,6 +100,7 @@ export class Atmosphere {
   private envGround: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>
   private envWoods: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>
   private envTarget: THREE.WebGLRenderTarget | null = null
+  private pmrem: THREE.PMREMGenerator | null = null
   private pending = true
   state: AtmosphereState | null = null
   /** The world's lowest ground (local y), where mist lies thickest. */
@@ -119,7 +120,10 @@ export class Atmosphere {
     this.envScene.add(this.envSky, this.envGround, this.envWoods)
   }
 
-  setQuality(quality: ShadowQuality) { this.shadows.setQuality(quality) }
+  setQuality(quality: ShadowQuality) {
+    this.shadows.setQuality(quality)
+    this.sky.uniforms.cloudSteps.value = quality === SHADOW_QUALITY.high ? 14 : quality === SHADOW_QUALITY.medium ? 9 : 5
+  }
 
   /** The world (its casters for the shadows), its extent for the far shadows, and its lowest ground for the mist. */
   setWorld(group: THREE.Object3D | null, bounds: THREE.Box3 | null) {
@@ -143,9 +147,13 @@ export class Atmosphere {
     const clearSky = skyIrradiance(base)
     const elev = Math.max(0.02, sun.y)
     // Direct versus diffuse on the level: about 5:1 with a high sun, less low down and in haze.
-    const ratio = (1.1 + 5 * elev) / (1 + 0.22 * (look.turbidity - 2.2))
+    // Skylight fills the shadows as the direct beam weakens near sunset.
+    const ratio = (0.38 + 4.5 * elev) / (1 + 0.22 * (look.turbidity - 2.2))
     const sunColor = new THREE.Color().fromArray(extinction(p, elev))
     sunColor.multiplyScalar(1 / Math.max(sunColor.r, sunColor.g, sunColor.b, 1e-6))
+    const dusk = 1 - THREE.MathUtils.smoothstep(elev, 0.06, 0.31)
+    sunColor.g *= 1 - 0.32 * dusk
+    sunColor.b *= 1 - 0.55 * dusk
     const clearSunLevel = ratio * lum(clearSky)
     // Scale to the units: clear-sky white level reads 1.
     const scale = Math.PI / (lum(clearSky) + clearSunLevel)
@@ -162,11 +170,14 @@ export class Atmosphere {
     // Haze: the horizon's own colour, whiter in humid air, glowing towards the sun.
     const horizon = horizonRadiance(state)
     const whiten = Math.min(1, 0.25 + 0.6 * (1 - look.visibilityKm / 32))
-    state.haze = horizon.clone().lerp(new THREE.Color(1, 1, 1).multiplyScalar(lum(horizon) * 1.08), whiten)
+    state.haze = horizon.clone().lerp(new THREE.Color(0.91, 0.97, 1.06).multiplyScalar(lum(horizon) * 1.32), whiten)
     const sunThrough = (1 - look.overcast) ** 2
     state.hazeSun = sunColor.clone().multiplyScalar(sunNormal / scale * 0.0025 * (32 / look.visibilityKm) ** 0.5 * sunThrough)
-    state.hazeHeight = look.visibilityKm < 4 ? 0.3 : 0.035 + 0.1 * (1 - look.visibilityKm / 32)
+    state.hazeHeight = look.visibilityKm < 4 ? 0.26 : 0.035 + 0.08 * (1 - look.visibilityKm / 32)
     this.sky.set(state, scale)
+    const wind = look.windToDeg * Math.PI / 180
+    this.sky.uniforms.wind.value.set(Math.sin(wind), -Math.cos(wind)).multiplyScalar(look.windMps)
+    WORLD_UNIFORMS.uBreeze.value.copy(this.sky.uniforms.wind.value)
     // Light: sun through the clouds, the sky's ambient from the environment.
     const skyE = skyIrradiance(state).multiplyScalar(scale)
     const sunThroughCloud = look.overcast >= 0.99 ? 0.07 * (1 - look.rain) : (1 - 0.8 * look.overcast) * (1 - 0.35 * look.cumulus * look.cumulus)
@@ -175,8 +186,8 @@ export class Atmosphere {
     this.shadows.near.intensity = sunIntensity
     this.shadows.setSun(sun, look.overcast >= 0.99 ? sunThroughCloud * 3 : 1 - 0.4 * look.overcast, Math.min(1, look.overcast * 1.2 + look.cumulus * 0.15))
     // Exposure: most of the way to a fixed middle grey.
-    const level = lum(skyE) + sunIntensity * elev
-    const exposure = KEY * Math.PI / level * (level / Math.PI) ** 0.15
+    const level = lum(skyE) + lum(sunColor) * sunIntensity * elev
+    const exposure = KEY * Math.PI / level * (level / Math.PI) ** 0.15 * (1 - 0.3 * dusk * sunThrough)
     this.renderer.toneMappingExposure = exposure
     // The environment: sky, woods and ground, lit by the same light (scene units).
     const total = skyE.clone().add(sunColor.clone().multiplyScalar(sunIntensity * elev))
@@ -206,8 +217,15 @@ export class Atmosphere {
     u.uFogFalloff.value = look.visibilityKm < 4 ? 1 / 70 : 1 / 1500
     u.uFogBase.value = this.groundY
     u.uWet.value = look.wetness
-    // Materials outside the world's own shading (the car, the lines, others' materials)
-    // take three's standard fog: about the same haze at a few hundred metres.
+    u.uRain.value = look.rain
+    u.uCumulus.value = look.cumulus
+    u.cloudNoise.value = this.sky.uniforms.cloudNoise.value
+    // Each particle layer has one tint. Apply the camera curve once here
+    // instead of running it per fragment for every overlapping droplet.
+    u.uRainColor.value.copy(toneMapped(s.hazeColor.clone().multiplyScalar(1.4), s.exposure)).convertSRGBToLinear()
+    u.uSprayColor.value.copy(toneMapped(s.hazeColor.clone().multiplyScalar(0.72), s.exposure)).convertSRGBToLinear()
+    // Materials outside the world's own shading (lines and markers) take
+    // three's standard fog, about the same haze at a few hundred metres.
     const fog = this.scene.fog instanceof THREE.FogExp2 ? this.scene.fog : (this.scene.fog = new THREE.FogExp2(0xffffff, 0))
     fog.color.copy(toneMapped(s.hazeColor, s.exposure))
     fog.density = Math.sqrt(u.uFogDensity.value / 400)
@@ -222,9 +240,9 @@ export class Atmosphere {
   prepare() {
     if (!this.pending || !this.state) return
     this.pending = false
-    const pmrem = new THREE.PMREMGenerator(this.renderer)
-    const next = pmrem.fromScene(this.envScene, 0, 0.1, 200, { size: 256 })
-    pmrem.dispose()
+    // Keep the filtering programs between changes of weather.
+    this.pmrem ??= new THREE.PMREMGenerator(this.renderer)
+    const next = this.pmrem.fromScene(this.envScene, 0, 0.1, 200, { size: 256 })
     this.envTarget?.dispose()
     this.envTarget = next
     this.scene.environment = next.texture
@@ -237,6 +255,7 @@ export class Atmosphere {
     this.sky.position.copy(camera.position)
     this.sky.scale.setScalar(Math.max(1, (camera as THREE.PerspectiveCamera).near * 10))
     this.sky.uniforms.time.value = timeS
+    this.sky.uniforms.observer.value.set(camera.position.x, camera.position.z)
     WORLD_UNIFORMS.uTime.value = timeS
     this.shadows.follow(camera, car)
   }
@@ -244,15 +263,26 @@ export class Atmosphere {
   /** Mark the environment for a rebuild (after a context loss). */
   invalidate() { this.pending = true; this.shadows.refresh() }
 
-  dispose() {
-    this.sky.removeFromParent()
-    this.sky.dispose()
+  /** Release only GPU resources. The sky and its parameters survive a reset. */
+  releaseEnvironment() {
+    if (this.scene.environment === this.envTarget?.texture) this.scene.environment = null
+    this.envTarget?.dispose()
+    this.envTarget = null
+    this.pmrem?.dispose()
+    this.pmrem = null
     this.envSky.dispose()
     this.envGround.geometry.dispose(); this.envGround.material.dispose()
     this.envWoods.geometry.dispose(); this.envWoods.material.dispose()
+    this.sky.uniforms.cloudNoise.value.dispose()
+    this.pending = true
+  }
+
+  dispose() {
+    this.sky.removeFromParent()
+    if (WORLD_UNIFORMS.cloudNoise.value === this.sky.uniforms.cloudNoise.value) WORLD_UNIFORMS.cloudNoise.value = null
+    this.sky.dispose()
+    this.releaseEnvironment()
     this.shadows.dispose()
-    this.envTarget?.dispose()
-    if (this.scene.environment === this.envTarget?.texture) this.scene.environment = null
   }
 }
 

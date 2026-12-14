@@ -64,6 +64,18 @@ test('static assets negotiate compression and quality values without changing co
   }
 })
 
+test('replay WebP textures are served as images with immutable caching', async t => {
+  const { request, staticDir } = await fixture(t)
+  const turf = fs.readFileSync(path.join(__dirname, '../src/renderer/replay/turf.webp'))
+  fs.writeFileSync(path.join(staticDir, 'assets/turf-AbCd1234.webp'), turf)
+  const response = await request('/assets/turf-AbCd1234.webp', 'br, gzip')
+  assert.equal(response.status, 200)
+  assert.equal(response.headers['content-type'], 'image/webp')
+  assert.equal(response.headers['cache-control'], 'public, max-age=31536000, immutable')
+  assert.equal(response.headers['content-encoding'], undefined)
+  assert.deepEqual(response.body, turf)
+})
+
 test('static assets fall back when compressed siblings are unavailable, or return 406', async t => {
   const { request, script, staticDir } = await fixture(t)
   fs.unlinkSync(path.join(staticDir, 'assets/page-AbCd1234.js.br'))

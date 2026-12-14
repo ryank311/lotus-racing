@@ -22,6 +22,8 @@
   color: var(--text-dim); font: 600 11px var(--font-mono); letter-spacing: .08em; cursor: pointer;
 }
 .replay-view-switch button.on, .replay-rates button.on { color: var(--text); background: var(--signal-soft); border-color: var(--signal); }
+.replay-conditions .replay-view-switch > div { flex-wrap: wrap; }
+.replay-conditions .replay-view-switch button { white-space: nowrap; }
 
 /* The player: the stage, with its transport, which goes full screen whole
    (the browser's own full screen; a fixed overlay where elements cannot). */
@@ -314,9 +316,9 @@
   .replay-player:not(:fullscreen) .replay-stage .replay-hud-instruments { bottom: 8px; transform: none; }
   .replay-scrub { order: 5; flex-basis: 100%; }
   .replay-sync { order: 6; flex-basis: 100%; justify-content: space-between; }
-  /* Four cameras with a compared car: a row of their own under play, time and full screen. */
-  .replay-transport.compared .replay-cameras { order: 4; flex: 1 1 100%; }
-  .replay-transport.compared .replay-cameras button { flex: 1; padding: 0 4px; }
+  /* A row of their own under play, time and full screen. */
+  .replay-cameras { order: 4; flex: 1 1 100%; flex-wrap: wrap; }
+  .replay-cameras button { flex: 1 0 auto; padding: 0 4px; }
   /* Corner numbers collide on a narrow bar; the ticks stay. */
   .replay-scrub-mark { font-size: 0; }
   .replay-scrub-mark i { height: 7px; }

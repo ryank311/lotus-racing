@@ -16,7 +16,7 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import type { CarModelFit, CarPreset } from '../../shared/replay'
-import { applyFit, blobShadow, buildPlaceholder, disposeObject, fittedModel, fittedSize } from '../replay/car'
+import { applyFit, blobShadow, buildPlaceholder, disposeObject, fitShadow, fittedModel, fittedSize } from '../replay/car'
 import { LensPass } from '../replay/lens'
 import { fullFit } from './carFit'
 
@@ -166,9 +166,9 @@ export class CarStudio {
     this.isModel = !!(model && fit)
     this.fit = this.isModel ? fit : null
     this.bodyId = this.isModel ? id : null
-    this.body = model && fit ? fittedModel(model, fit) : buildPlaceholder(preset, PLACEHOLDER_PAINT, null)
+    this.body = model && fit ? fittedModel(model, fit) : buildPlaceholder(preset, PLACEHOLDER_PAINT)
     this.scene.add(this.body)
-    this.shadow.scale.set(preset.widthM / 1.8, 1, preset.lengthM / 4)
+    fitShadow(this.shadow, preset)
     if (!this.framed) { this.resetView(); this.framed = true }
     this.afterFit()
   }

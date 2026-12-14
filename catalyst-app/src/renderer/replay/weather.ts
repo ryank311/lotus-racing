@@ -7,8 +7,8 @@ import { estimateUtcOffsetMin, type ReplayConditions, type ReplayScene } from '.
 import { sunPosition, type SunPosition } from './sun'
 
 /** The weather to show: the session's own, or one of the looks to check. */
-export type WeatherChoice = 'auto' | 'sunny' | 'overcast' | 'wet'
-export const WEATHER_CHOICES: WeatherChoice[] = ['auto', 'sunny', 'overcast', 'wet']
+export const WEATHER_CHOICES = ['auto', 'sunny', 'golden', 'overcast', 'wet'] as const
+export type WeatherChoice = typeof WEATHER_CHOICES[number]
 
 export interface Look {
   /** What it is, for the page ("Cloudy", "Sunny"). */
@@ -26,12 +26,12 @@ export interface Look {
   visibilityKm: number
   /** Aerosol turbidity of the clear sky (2 crisp – 6 hazy). */
   turbidity: number
-  /** Wind for the grass, m/s, and where it blows towards (degrees from north). */
+  /** Wind in m/s and where it blows towards (degrees from north). */
   windMps: number
   windToDeg: number
 }
 
-const CLEAR = { cumulus: 0.06, overcast: 0, rain: 0 }
+const CLEAR = { cumulus: 0.14, overcast: 0, rain: 0 }
 // Garmin's weather texts (as at VIR: Fair, Mostly Clear, Partly Cloudy,
 // Mostly Cloudy, Cloudy, Mist, Light Rain) to sky cover.
 function skyFor(text: string): { cumulus: number; overcast: number; rain: number } {
@@ -68,7 +68,7 @@ const where = (scene: ReplayScene) => {
 /** The session's start as a UTC instant (ms), from its conditions or, on an older server, its local start. */
 function startUtc(scene: ReplayScene): number | null {
   const c = scene.conditions
-  if (c?.utcStart) return Date.parse(c.utcStart)
+  if (c?.utcStart && Number.isFinite(Date.parse(c.utcStart))) return Date.parse(c.utcStart)
   const local = c?.localStart ?? scene.sessionStart
   if (!local) return null
   const { lat, lon } = where(scene)
@@ -82,16 +82,20 @@ export function lookFor(scene: ReplayScene, choice: WeatherChoice): Look {
   const { lat, lon } = where(scene)
   // A few minutes into the session: laps start after the out lap.
   const utc = startUtc(scene)
-  const sun = utc != null ? sunPosition(utc + 10 * 60_000, lat, lon) : { elevationDeg: 38, azimuthDeg: 215 }
+  const sun = choice === 'golden' ? eveningSun(utc, lat, lon)
+    : utc != null ? sunPosition(utc + 10 * 60_000, lat, lon) : { elevationDeg: 38, azimuthDeg: 215 }
   // Keep a little daylight: a dusk session still reads.
   sun.elevationDeg = Math.max(sun.elevationDeg, 4)
-  const text = choice === 'sunny' ? 'Fair' : choice === 'overcast' ? 'Cloudy' : choice === 'wet' ? 'Light Rain' : (c.description ?? '')
+  const text = choice === 'sunny' ? 'Fair' : choice === 'golden' ? 'Mostly clear' : choice === 'overcast' ? 'Cloudy' : choice === 'wet' ? 'Light Rain' : (c.description ?? '')
   const sky = skyFor(text)
   const surface = choice === 'auto' ? c.surface ?? 'unknown' : choice === 'wet' ? 'wet' : 'dry'
-  // Mist and rain leave the track at least damp, whatever the surface says.
+  // Respect an explicit surface correction even if it is raining.
   let wetness = surface === 'wet' ? 1 : surface === 'damp' || surface === 'mixed' ? 0.5 : 0
-  if (choice === 'auto' && surface === 'unknown' && /mist|drizzle|fog/i.test(text)) wetness = 0.45
-  const humidity = choice === 'auto' ? c.humidityPct ?? null : choice === 'sunny' ? 50 : choice === 'overcast' ? 70 : 95
+  if (choice === 'auto' && surface === 'unknown') {
+    if (/mist|drizzle|fog/i.test(text)) wetness = 0.45
+    else if (sky.rain >= 0.5) wetness = 1
+  }
+  const humidity = choice === 'auto' ? c.humidityPct ?? null : choice === 'wet' ? 95 : choice === 'overcast' ? 70 : 50
   const temperature = choice === 'auto' ? c.temperatureC ?? null : null
   const visibilityKm = visibilityFor(text, humidity, temperature, sky.rain)
   const turbidity = 2.2 + 4 * Math.min(1, Math.max(0, 1 - visibilityKm / 32))
@@ -99,6 +103,21 @@ export function lookFor(scene: ReplayScene, choice: WeatherChoice): Look {
   const wind = c.windMps ?? null
   const windMps = choice === 'auto' && wind != null ? Math.min(12, wind / 3.6) : choice === 'wet' ? 4 : 2
   const windToDeg = ((c.windFromDeg ?? 250) + 180) % 360
-  const label = choice === 'auto' ? c.description || 'Weather unknown' : { sunny: 'Sunny', overcast: 'Overcast', wet: 'Wet' }[choice]
+  const label = choice === 'auto' ? c.description || 'Weather unknown' : { sunny: 'Sunny', golden: 'Golden hour', overcast: 'Overcast', wet: 'Wet' }[choice]
   return { label, sun, ...sky, wetness, visibilityKm, turbidity, windMps, windToDeg }
+}
+
+// Find the evening light on this date at this circuit. At extreme latitudes
+// where the sun never crosses 7°, keep the closest evening direction.
+function eveningSun(utc: number | null, lat: number, lon: number): SunPosition {
+  if (utc == null) return { elevationDeg: 7, azimuthDeg: 270 }
+  const day = 86_400_000
+  let lo = (Math.floor(utc / day + lon / 360) + 0.5 - lon / 360) * day
+  let hi = lo + day / 2
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2
+    if (sunPosition(mid, lat, lon).elevationDeg > 7) lo = mid
+    else hi = mid
+  }
+  return sunPosition(hi, lat, lon)
 }

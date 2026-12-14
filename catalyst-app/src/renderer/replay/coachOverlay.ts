@@ -429,8 +429,8 @@ function billboards(items: Billboard[], placed: Map<Sprite, Placed>, atlas: THRE
     const target = renderer.getRenderTarget()
     const heightPx = target ? target.height : renderer.getDrawingBufferSize(viewport).y
     const fov = (camera as THREE.PerspectiveCamera).fov ?? 60
-    // Drawn into a target: the Garmin lens, which magnifies the middle about 1.5×.
-    material.uniforms.uPxScale.value = 2 * Math.tan(fov * Math.PI / 360) / Math.max(1, heightPx) * renderer.getPixelRatio() / (target ? 1.5 : 1)
+    // Only the Garmin lens magnifies the middle of the shared camera target.
+    material.uniforms.uPxScale.value = 2 * Math.tan(fov * Math.PI / 360) / Math.max(1, heightPx) * renderer.getPixelRatio() / (camera.userData.garminLens ? 1.5 : 1)
   }
   return mesh
 }

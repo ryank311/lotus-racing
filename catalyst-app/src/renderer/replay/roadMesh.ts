@@ -2,36 +2,15 @@
 // corner's apex, the start/finish line, and a lap's racing line.
 
 import * as THREE from 'three'
-import type { ReplayCorner } from '../../shared/replay'
+import type { GeoBox, ReplayCorner } from '../../shared/replay'
+import { boxUv, latAt, lonAt, type LocalFrame } from './geo'
 import { speedColor } from '../components/chartTheme'
-import { LAT, type RoadModel } from './road'
+import { LAT, SHOULDER_M, type RoadModel } from './road'
 import type { LapPath } from './lapPath'
 
 // Painted things sit just above the tarmac and win the depth test.
 const PAINT_LIFT = 0.02
 const paintOffset = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }
-
-function asphaltTexture(maxAnisotropy: number): THREE.Texture {
-  const size = 256
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = size
-  const g = canvas.getContext('2d')!
-  g.fillStyle = '#6a6b6e'
-  g.fillRect(0, 0, size, size)
-  // Aggregate: a few thousand light and dark specks.
-  let seed = 7
-  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
-  for (let i = 0; i < 9000; i++) {
-    const v = 70 + random() * 70
-    g.fillStyle = `rgba(${v},${v},${v + 2},${0.25 + random() * 0.35})`
-    g.fillRect(random() * size, random() * size, 1 + random() * 1.5, 1 + random() * 1.5)
-  }
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.anisotropy = maxAnisotropy
-  return texture
-}
 
 /** Station indices to draw, closing the loop when the line is closed. */
 function stations(road: RoadModel): number[] {
@@ -40,7 +19,7 @@ function stations(road: RoadModel): number[] {
   return list
 }
 
-export function buildRoadSurface(road: RoadModel, maxAnisotropy: number): THREE.Mesh {
+export function buildRoadSurface(road: RoadModel): THREE.Mesh {
   const order = stations(road)
   const across = LAT - 2 // right edge … left edge
   const pos = new Float32Array(order.length * across * 3)
@@ -60,14 +39,16 @@ export function buildRoadSurface(road: RoadModel, maxAnisotropy: number): THREE.
   for (let row = 0; row < order.length - 1; row++) for (let k = 0; k < across - 1; k++) {
     const a = row * across + k, b = a + 1, c = a + across, d = c + 1
     // Offsets run right to left, so this winding faces up.
-    index.push(a, b, c, b, d, c)
+    index.push(a, c, b, b, c, d)
   }
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3))
   geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
   geometry.setIndex(index)
   geometry.computeVertexNormals()
-  const material = new THREE.MeshLambertMaterial({ map: asphaltTexture(maxAnisotropy), side: THREE.DoubleSide })
+  const material = new THREE.MeshStandardMaterial({ color: 0x4b4b4c, roughness: 0.8, side: THREE.DoubleSide })
+  // Its UVs follow the driven mean line. A track model supplies its own groove.
+  material.defines = { ...material.defines, USE_UV: 1, GENERATED_ROAD: 1 }
   const mesh = new THREE.Mesh(geometry, material)
   mesh.name = 'road'
   return mesh
@@ -102,8 +83,46 @@ export function buildEdgeLines(road: RoadModel): THREE.Mesh {
   const left = strip(road, list, s => road.left[s] - 0.3, s => road.left[s] - 0.15, PAINT_LIFT, () => white)
   const right = strip(road, list, s => -road.right[s] + 0.3, s => -road.right[s] + 0.15, PAINT_LIFT, () => white)
   const geometry = mergeGeometries([left, right])
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ vertexColors: true, ...paintOffset }))
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.68, ...paintOffset }))
   mesh.name = 'edge-lines'
+  return mesh
+}
+
+/** Bring the shoulder up to meet the asphalt. The coarser terrain grid
+ * stays below it so it cannot poke through the running surface. */
+export function buildShoulders(road: RoadModel, aerial?: { map: THREE.Texture; frame: LocalFrame; area: GeoBox }): THREE.Mesh {
+  const pos: number[] = [], uv: number[] = [], index: number[] = [], distance: number[] = []
+  const path = stations(road)
+  const profile = [[0, 0.005], [0.38, 0.027], [SHOULDER_M, 0.16]]
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < path.length; i++) {
+      const s = path[i], edge = side > 0 ? road.left[s] : road.right[s]
+      for (const [beyond, lower] of profile) {
+        const o = side * (edge + beyond)
+        const [x, z] = road.pointAt(s, o)
+        pos.push(x, road.heightAcross(s, o) - lower, z)
+        distance.push(beyond)
+        if (aerial) {
+          const [u, v] = boxUv(aerial.area, latAt(aerial.frame, z), lonAt(aerial.frame, x))
+          uv.push(u, 1 - v) // The unflipped aerial bitmap starts at the north edge.
+        }
+        if (!i || !beyond) continue
+        const d = pos.length / 3 - 1, c = d - 1, b = d - profile.length, a = b - 1
+        if (side > 0) index.push(a, c, b, b, c, d)
+        else index.push(a, b, c, b, d, c)
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  if (aerial) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+  geometry.setAttribute('edgeDistance', new THREE.Float32BufferAttribute(distance, 1))
+  geometry.setIndex(index)
+  geometry.computeVertexNormals()
+  const material = new THREE.MeshLambertMaterial(aerial ? { map: aerial.map } : { color: 0x5b6b3f })
+  material.defines = { ...material.defines, ROAD_SHOULDER: 1, ...(aerial ? { AERIAL_TERRAIN: 1 } : {}) }
+  const mesh = new THREE.Mesh(geometry, material)
+  mesh.name = 'verge'
   return mesh
 }
 
@@ -117,24 +136,62 @@ function turnsLeft(road: RoadModel, corner: ReplayCorner): boolean {
   return fx * road.lx[a] + fz * road.lz[a] > 0
 }
 
-export function buildKerbs(road: RoadModel, corners: ReplayCorner[]): THREE.Mesh | null {
-  const red = new THREE.Color(0xc8231e), white = new THREE.Color(0xf2f2ee)
-  const parts: THREE.BufferGeometry[] = []
+// A bevel at the concrete toe, then raised paint with a shallow channel
+// across each block. The profile settles into the verge at both ends.
+export function buildKerbs(road: RoadModel, corners: ReplayCorner[], trackName?: string | null): THREE.Mesh | null {
+  const vir = /^(VIR\b|Virginia International Raceway)/i.test(trackName ?? '')
+  const colors = (vir ? [0x23533a, 0xdfb637] : [0xbd3229, 0xd9d6cb]).map(c => new THREE.Color(c))
+  const concrete = new THREE.Color(0x959084)
+  const pos: number[] = [], col: number[] = [], index: number[] = []
   for (const corner of corners) {
     const half = Math.min(40, Math.max(12, (corner.endM - corner.startM) * 0.35))
     const from = road.stationAt(corner.apexM - half), count = Math.round(2 * half)
-    const list = Array.from({ length: count + 1 }, (_, k) => road.wrap(from + k))
-    const left = turnsLeft(road, corner)
-    const side = left ? 1 : -1
-    const edge = (s: number) => (left ? road.left[s] : road.right[s])
-    // Tapered ends over the first and last 3 m.
-    const width = (q: number) => 1.1 * Math.min(1, (q + 1) / 3, (count - q + 1) / 3)
-    const at = new Map(list.map((s, q) => [s, q]))
-    parts.push(strip(road, list, s => side * (edge(s) - 0.15), s => side * (edge(s) - 0.15 + width(at.get(s) ?? 0)), 0.045,
-      (_, q) => (Math.floor(q / 1.5) % 2 ? white : red)))
+    const side = turnsLeft(road, corner) ? 1 : -1
+    const point = (i: number, across: number) => {
+      const s = road.wrap(from + i)
+      const width = 1.08 * Math.min(1, i / 3, (count - i) / 3)
+      const o = side * ((side > 0 ? road.left[s] : road.right[s]) - 0.15 + width * across)
+      const [x, z] = road.pointAt(s, o)
+      return new THREE.Vector3(x, road.heightAcross(s, o), z)
+    }
+    for (let i = 0; i < count; i++) {
+      const paint = colors[Math.floor(i / 2) % 2]
+      const panel = [
+        [0, 0.007, concrete, 0.76], [0.14, 0.028, concrete, 1],
+        [0.17, 0.045, paint, 0.77], [0.48, 0.066, paint, 1],
+        [0.93, 0.056, paint, 0.96], [1, -0.05, paint, 0.63],
+      ] as const
+      const edges = panel.map(([across]) => [point(i, across), point(i + 1, across)])
+      // Duplicate the paint boundary between consecutive panels so colour
+      // never interpolates between the two stripes.
+      const start = pos.length / 3, n = panel.length
+      for (const t of [0, 0.09, 0.92, 1]) {
+        const taper = Math.min(1, (i + t) / 3, (count - i - t) / 3)
+        const seam = t === 0 || t === 1
+        for (let k = 0; k < n; k++) {
+          const [, height, color, light] = panel[k]
+          const [a, b] = edges[k]
+          const p = a.clone().lerp(b, t)
+          const depth = seam && k < n - 1 ? 0.014 : 0
+          pos.push(p.x, p.y + (height - depth) * taper, p.z)
+          const wear = light * (seam ? 0.73 : 1.0) * (0.92 + 0.07 * Math.sin(i * 43.56))
+          col.push(color.r * wear, color.g * wear, color.b * wear)
+        }
+      }
+      for (let j = 0; j < 3; j++) for (let k = 0; k < n - 1; k++) {
+        const a = start + j * n + k, b = a + 1, c = a + n, d = c + 1
+        if (side > 0) index.push(a, c, b, b, c, d)
+        else index.push(a, b, c, b, d, c)
+      }
+    }
   }
-  if (!parts.length) return null
-  const mesh = new THREE.Mesh(mergeGeometries(parts), new THREE.MeshLambertMaterial({ vertexColors: true, ...paintOffset }))
+  if (!index.length) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+  geometry.setIndex(index)
+  geometry.computeVertexNormals()
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.63, ...paintOffset }))
   mesh.name = 'kerbs'
   return mesh
 }
@@ -162,13 +219,13 @@ export function buildStartLine(road: RoadModel): THREE.Mesh {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
   geometry.computeVertexNormals()
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, ...paintOffset }))
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.66, side: THREE.DoubleSide, ...paintOffset }))
   mesh.name = 'start-finish'
   return mesh
 }
 
-/** A lap's line on the road: coloured by speed, or in one colour (a ghost). */
-/** `surface`: a 3D track model's height near a reference (NaN off it), for kerbs the road's samples across miss. */
+/** Draw a lap by speed or in one colour for a ghost.
+ * `surface` catches raised kerbs between the road's height samples. */
 export function buildLapLine(lap: LapPath, road: RoadModel, color: THREE.Color | null, speedRange: [number, number], widthM = 0.32, surface?: (x: number, z: number, refY: number) => number): THREE.Mesh {
   const n = lap.n
   const pos = new Float32Array(n * 2 * 3), col = new Float32Array(n * 2 * 3)

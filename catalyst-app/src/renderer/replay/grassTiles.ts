@@ -41,7 +41,7 @@ export interface GrassQuality {
 /** By graphics level; none on Low (a constrained device: the blades and their map go first). */
 export const GRASS_QUALITY: Record<'high' | 'medium' | 'low', GrassQuality | null> = {
   high: {
-    mapSize: 1024, mapSpanM: 180, tileM: 2, densityNear: 1400, nearM: 3, widthM: 0.0105,
+    mapSize: 1024, mapSpanM: 180, tileM: 2, densityNear: 1550, nearM: 3.5, widthM: 0.011,
     tiers: [
       { reachM: 4.5, shape: 'fine' }, { reachM: 8, shape: 'plain' }, { reachM: 13, shape: 'plain' },
       { reachM: 22, shape: 'single' }, { reachM: 34, shape: 'single' }, { reachM: 50, shape: 'single' },
