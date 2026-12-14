@@ -2,7 +2,7 @@
 // heading. Four wheel masses support one chassis with heave, roll and pitch.
 // Everything is measured relative to static ride height, in metres and seconds.
 import * as THREE from 'three'
-import type { CarDynamics, CarPreset } from '../../shared/replay'
+import type { AxleSuspension, CarDynamics, CarPreset } from '../../shared/replay'
 import { toCarCentre, type LapPath, type LapPose, type PathCar } from './lapPath'
 import type { RoadModel, SurfacePoint } from './road'
 
@@ -57,6 +57,40 @@ class Corner implements WheelContact {
   prevY = 0
   velocity = 0
   stroke = 0
+  limit = 0
+  private k = 0
+  private compression = 0
+  private fastCompression = 0
+  private rebound = 0
+  private bumpStart = 0
+  private droopStart = 0
+
+  tune(axle: AxleSuspension | undefined, k: number, c: number) {
+    const omega = axle ? 2 * Math.PI * axle.rideHz : 0
+    this.k = axle ? omega ** 2 : k
+    this.compression = axle ? 2 * omega * axle.compression : c
+    this.fastCompression = axle ? 2 * omega * axle.fastCompression : 0.14 * c
+    this.rebound = axle ? 2 * omega * axle.rebound : c
+    const arch = clamp(0.21 * this.radiusM, 0.05, 0.075)
+    this.limit = Math.min(arch, axle?.travelM ?? arch)
+    this.bumpStart = axle ? 0.55 * this.limit : 0.032
+    this.droopStart = axle ? 0.8 * this.limit : 0.05
+  }
+
+  load(stroke: number, rate: number, transfer: number) {
+    // Three-way damping uses hub speed relative to the body.
+    // Continue from the low-speed force at the compression knee
+    // so a fast kerb strike can move the wheel without a force step.
+    const slow = clamp(rate, -0.24, 0.14)
+    const damper = rate > 0
+      ? this.compression * slow + this.fastCompression * (rate - slow)
+      : this.rebound * (0.14 * rate + 0.86 * slow)
+    // A loaded wheel reaches its progressive stop earlier in a turn.
+    const total = stroke + transfer
+    const bump = Math.min(25, 15000 * Math.max(0, total - this.bumpStart) ** 2)
+    const droop = Math.max(-0.12, 4 * Math.min(0, total + this.droopStart))
+    return this.k * (stroke + droop) + damper + bump
+  }
 }
 
 export class Suspension {
@@ -132,6 +166,10 @@ export class Suspension {
     for (const w of this.wheels) {
       w.dx = w.x - this.cx
       w.dz = w.z - this.cz
+      // The model's fitted wheel positions determine the axle, even
+      // when a refit turns the original mesh around.
+      const axles = preset?.dynamics.axles
+      w.tune(w.dz > 0 ? axles?.front : axles?.rear, this.k, this.c)
       this.inertiaX += w.dz ** 2
       this.inertiaZ += w.dx ** 2
     }
@@ -168,9 +206,7 @@ export class Suspension {
     for (const w of this.wheels) {
       const body = y + bank * w.dx + grade * w.dz
       const transfer = this.pitch * w.dz - this.roll * w.dx
-      // Estimate available jounce from the size of the wheel well.
-      const limit = clamp(0.21 * w.radiusM, 0.05, 0.075)
-      w.stroke = clamp(lerp(w.prevY, w.y, f) - body + transfer, -limit, limit) - transfer
+      w.stroke = clamp(lerp(w.prevY, w.y, f) - body + transfer, -w.limit, w.limit) - transfer
     }
     // A driver's gaze filters short vibrations, while a fixed dashcam
     // feels the full movement. The eye point stays with the seat.
@@ -253,15 +289,7 @@ export class Suspension {
     for (const w of this.wheels) {
       const stroke = w.y - (this.y + this.bank * w.dx + this.grade * w.dz)
       const rate = w.velocity - (this.vy + this.bankRate * w.dx + this.gradeRate * w.dz)
-      // Digressive damping: control slower body motion, let the wheel move
-      // quickly over kerb teeth. Progressive stops near the ends of travel.
-      const damped = 0.14 * rate + 0.86 * clamp(rate, -0.24, 0.14)
-      // Braking and cornering use the same travel as a bump. The last
-      // part of the stroke compresses a progressively stiffer bump stop.
-      const total = stroke + this.dive.prev * w.dz - this.lean.prev * w.dx
-      const bump = Math.min(25, 15000 * Math.max(0, total - 0.032) ** 2)
-      const droop = Math.max(-0.12, 4 * Math.min(0, total + 0.05))
-      const load = this.k * (stroke + droop) + this.c * damped + bump
+      const load = w.load(stroke, rate, this.dive.prev * w.dz - this.lean.prev * w.dx)
       force += load
       roll += load * w.dx
       pitch += load * w.dz

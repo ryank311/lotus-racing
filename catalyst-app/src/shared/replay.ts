@@ -332,9 +332,22 @@ export interface CarDynamics {
   /** Nose down under braking and up under acceleration, degrees per g. */
   diveDegPerG: number
   squatDegPerG: number
-  /** The body's natural frequency on its springs (Hz) and damping ratio. */
+  /** Body response in roll and pitch. Also used at the wheels unless specified below. */
   rideHz: number
   damping: number
+  /** Separate spring and damper estimates for cars with a known setup. */
+  axles?: { front: AxleSuspension; rear: AxleSuspension }
+}
+
+export interface AxleSuspension {
+  /** Sprung ride frequency at this axle, before tyre compliance. */
+  rideHz: number
+  /** Slopes of the damper force curve, as fractions of critical damping. */
+  compression: number
+  fastCompression: number
+  rebound: number
+  /** Estimated usable wheel travel from static ride height, in each direction. */
+  travelM: number
 }
 
 // Real dimensions; the placeholder car is drawn from these, and an uploaded
@@ -348,7 +361,17 @@ export const CAR_PRESETS: Record<string, CarPreset> = {
   'LOTUS EXIGE': {
     name: 'Lotus Exige S (S2)', lengthM: 3.80, widthM: 1.73, heightM: 1.16, wheelbaseM: 2.30,
     fit: { yawDeg: 0, lengthM: 3.80, offsetM: [0, 0, 0], eyeM: [0.31, 0.86, -0.36], dashcamM: [0, 1.06, 0.21], dashcamFovDeg: 120, dashcamPitchDeg: -6.5, gpsM: [-0.3, 0.8, 0.1] },
-    dynamics: { steeringRatio: 14, rollDegPerG: 1.0, diveDegPerG: 0.8, squatDegPerG: 0.5, rideHz: 1.9, damping: 0.65 },
+    // Track Exige, Nitron Race three-way (Lotus/Car.md). Estimate wheel
+    // rates from 550/700 lb/in divided by 1.47²/1.28² respectively. At
+    // 2150 lb, 40:60 and 7/8 sprung, that gives 2.57/2.72 Hz. The click
+    // settings suggest firmer rear damping. The force curves are estimates.
+    dynamics: {
+      steeringRatio: 14, rollDegPerG: 0.68, diveDegPerG: 0.56, squatDegPerG: 0.35, rideHz: 2.35, damping: 0.76,
+      axles: {
+        front: { rideHz: 2.57, compression: 0.55, fastCompression: 0.04, rebound: 0.72, travelM: 0.049 },
+        rear: { rideHz: 2.72, compression: 0.63, fastCompression: 0.05, rebound: 0.8, travelM: 0.052 },
+      },
+    },
   },
   'CHEVROLET CORVETTE': {
     name: 'Chevrolet Corvette C8 Z51', lengthM: 4.63, widthM: 1.93, heightM: 1.23, wheelbaseM: 2.72,
@@ -357,6 +380,13 @@ export const CAR_PRESETS: Record<string, CarPreset> = {
   },
 }
 export const DEFAULT_PRESET = 'LOTUS EXIGE'
+
+// Unrecognised cars borrow the Exige's dimensions and camera fit. Keep
+// their original general-purpose suspension independent of the race setup.
+const fallbackPreset: CarPreset = {
+  ...CAR_PRESETS[DEFAULT_PRESET],
+  dynamics: { steeringRatio: 14, rollDegPerG: 1, diveDegPerG: 0.8, squatDegPerG: 0.5, rideHz: 1.9, damping: 0.65 },
+}
 
 /** "LOTUS EXIGE" from Garmin's make and model (null when both are missing). */
 export function vehicleKey(make: string | null | undefined, model: string | null | undefined): string | null {
@@ -368,7 +398,7 @@ export function vehicleKey(make: string | null | undefined, model: string | null
 export function presetFor(key: string | null): CarPreset {
   if (key && CAR_PRESETS[key]) return CAR_PRESETS[key]
   const hit = key ? Object.entries(CAR_PRESETS).find(([k]) => key.includes(k.split(' ').slice(1).join(' '))) : undefined
-  return (hit ?? [DEFAULT_PRESET, CAR_PRESETS[DEFAULT_PRESET]])[1]
+  return hit?.[1] ?? fallbackPreset
 }
 
 /**

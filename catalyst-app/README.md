@@ -820,8 +820,15 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   groove. Four wheel masses, springs and dampers support a common body.
   Braking dive and cornering roll use some of the available travel, so
   the bump stops engage earlier at a loaded wheel. The car preset sets
-  ride frequency, damping and lean per g. Wheel travel, tyre deflection
-  and camber are visual estimates. The solver runs at 240 Hz in lap time
+  ride frequency, damping and lean per g. The Exige preset models the
+  track car’s Nitron Race setup with separate front and rear springs,
+  low-speed compression, high-speed compression and rebound. The 550 and
+  700 lb/in springs and approximate motion ratios in the Lotus setup
+  notes give estimated ride frequencies of 2.57 Hz front and 2.72 Hz rear.
+  The damping curves, travel limits, tyre deflection and camber are visual
+  estimates. Other cars keep their existing response, including cars that
+  use the Exige’s dimensions as a fallback.
+  The solver runs at 240 Hz in lap time
   and reconstructs up to two seconds of history when seeking. It changes
   neither the racing line nor the timing used for coaching.
 - `wheels.ts` and `motion.ts` move the hub assemblies and turn the front
