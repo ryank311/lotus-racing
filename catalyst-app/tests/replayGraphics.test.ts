@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as THREE from 'three'
 import { circuit } from './fixtures/replayCircuit'
+import { TrackEdges } from '../src/renderer/replay/align'
+import { racingLine } from '../src/renderer/replay/racingLine'
 import { cloudVolume } from '../src/renderer/replay/clouds'
 import { patchCutoutMaterial } from '../src/renderer/replay/foliage'
-import { lookFor, SEASON_CHOICES, trackDate, WEATHER_CHOICES } from '../src/renderer/replay/weather'
+import { autumnColour, lookFor, SEASON_CHOICES, trackDate, WEATHER_CHOICES } from '../src/renderer/replay/weather'
 import { mirrorView, rearViewsOf } from '../src/renderer/replay/reflections'
 import { CAR_LAYER, WORLD_LAYER } from '../src/renderer/replay/shadows'
 import { RoadModel } from '../src/renderer/replay/road'
@@ -112,6 +114,42 @@ test('automatic season uses the track calendar, including southern and local mid
   }
 })
 
+test('leaves turn gradually, earlier towards the pole, and only in fall', () => {
+  const vir = 36.57
+  assert.equal(autumnColour('2026-09-22', vir), 0)
+  const early = autumnColour('2026-10-10', vir)
+  assert.ok(early > 0.3 && early < 0.7, `10 October: ${early}`)
+  assert.equal(autumnColour('2026-10-30', vir), 1)
+  assert.ok(autumnColour('2026-10-10', 45) > early)
+  assert.equal(autumnColour('2026-03-10', -vir), 0)
+  assert.ok(autumnColour('2026-05-10', -vir) > 0.9)
+  const { scene } = circuit()
+  scene.track.line.lat.fill(vir)
+  scene.conditions!.localStart = '2026-09-22 15:30:00'
+  assert.deepEqual([lookFor(scene, 'auto').season, lookFor(scene, 'auto').autumn], ['fall', 0])
+  assert.equal(lookFor(scene, 'auto', 'fall').autumn, 1)
+  assert.equal(lookFor(scene, 'auto', 'winter').autumn, 0)
+})
+
+test('rubber follows the smoothest line round, inside the edges, thickest where cars brake and turn', () => {
+  // Two 400 m straights joined by half circles of 60 m radius, 12 m wide, run anticlockwise.
+  const left: number[] = [], right: number[] = []
+  const put = (x: number, z: number, ax: number, az: number) => { left.push(x + ax * 6, z + az * 6); right.push(x - ax * 6, z - az * 6) }
+  for (let s = 0; s < 400; s += 4) put(s, 60, 0, -1)
+  for (let a = 0; a < Math.PI; a += 4 / 60) put(400 + 60 * Math.sin(a), 60 * Math.cos(a), -Math.sin(a), -Math.cos(a))
+  for (let s = 0; s < 400; s += 4) put(400 - s, -60, 0, 1)
+  for (let a = 0; a < Math.PI; a += 4 / 60) put(-60 * Math.sin(a), -60 * Math.cos(a), Math.sin(a), Math.cos(a))
+  const edges = new TrackEdges(left, right)
+  const line = racingLine(edges)
+  assert.ok(edges.closed)
+  for (const o of line.offset) assert.ok(Math.abs(o) <= 6 - 1.1, `${o} m off the centre`)
+  const straight = 50, apex = 100 + Math.round(Math.PI * 60 / 8)
+  assert.ok(line.offset[apex] > 3, `inside at the apex: ${line.offset[apex]}`)
+  assert.ok(line.offset[97] < -1, `outside at the turn-in: ${line.offset[97]}`)
+  assert.ok(line.rubber[apex] > line.rubber[straight] + 0.3, `${line.rubber[apex]} against ${line.rubber[straight]}`)
+  for (const r of line.rubber) assert.ok(r >= 0.29 && r <= 1.001)
+})
+
 test('every season can be previewed independently of weather, track state, wind and sun', () => {
   const { scene } = circuit()
   scene.conditions!.surface = 'damp'
@@ -119,7 +157,7 @@ test('every season can be previewed independently of weather, track state, wind 
   for (const weather of WEATHER_CHOICES) {
     const original = lookFor(scene, weather)
     for (const season of SEASON_CHOICES) {
-      assert.deepEqual(lookFor(scene, weather, season), { ...original, season: season === 'auto' ? 'summer' : season })
+      assert.deepEqual(lookFor(scene, weather, season), { ...original, season: season === 'auto' ? 'summer' : season, autumn: season === 'fall' ? 1 : 0 })
     }
     assert.deepEqual(lookFor(scene, weather, 'auto'), original)
   }

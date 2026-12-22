@@ -18,6 +18,8 @@ export interface Look {
   /** What it is, for the page ("Cloudy", "Sunny"). */
   label: string
   season: Season
+  /** How far the leaves have turned, 0 (green) – 1 (peak colour); only in fall. */
+  autumn: number
   sun: SunPosition
   /** Fair-weather cumulus over a clear sky, 0–1 of it. */
   cumulus: number
@@ -107,10 +109,26 @@ function seasonFor(scene: ReplayScene, lat: number): Season {
   return QUARTERS[Math.floor((month + (lat < 0 ? 6 : 0)) % 12 / 3)]
 }
 
+// The leaves turn over about five weeks, not on the first of September. The
+// peak is near 28 October at Virginia International Raceway's latitude, and
+// earlier towards the pole.
+const PEAK_COLOUR_DAY = 301, PEAK_LATITUDE = 36.6, EARLIER_PER_DEGREE = 1.2, TURNING_DAYS = 36
+export function autumnColour(day: string | null, lat: number): number {
+  if (!day) return 1
+  const year = Number(day.slice(0, 4))
+  let n = Math.floor((Date.parse(day.slice(0, 10) + 'T00:00:00Z') - Date.UTC(year, 0, 1)) / 86_400_000) + 1
+  if (lat < 0) n += 182
+  const peak = PEAK_COLOUR_DAY - (Math.abs(lat) - PEAK_LATITUDE) * EARLIER_PER_DEGREE
+  const t = Math.min(1, Math.max(0, (n - peak + TURNING_DAYS) / TURNING_DAYS))
+  return t * t * (3 - 2 * t)
+}
+
 export function lookFor(scene: ReplayScene, choice: WeatherChoice, timeOfYear: SeasonChoice = 'auto'): Look {
   const c: Partial<ReplayConditions> = scene.conditions ?? {}
   const { lat, lon } = where(scene)
   const season = timeOfYear === 'auto' ? seasonFor(scene, lat) : timeOfYear
+  // A chosen fall is its peak.
+  const autumn = season !== 'fall' ? 0 : timeOfYear === 'auto' ? autumnColour(trackDate(scene), lat) : 1
   // A few minutes into the session: laps start after the out lap.
   const utc = startUtc(scene)
   const sun = choice === 'golden' ? eveningSun(utc, lat, lon)
@@ -135,7 +153,7 @@ export function lookFor(scene: ReplayScene, choice: WeatherChoice, timeOfYear: S
   const windMps = choice === 'auto' && wind != null ? Math.min(12, wind / 3.6) : choice === 'wet' ? 4 : 2
   const windToDeg = ((c.windFromDeg ?? 250) + 180) % 360
   const label = choice === 'auto' ? c.description || 'Weather unknown' : { sunny: 'Sunny', golden: 'Golden hour', overcast: 'Overcast', wet: 'Wet' }[choice]
-  return { label, season, sun, ...sky, wetness, visibilityKm, turbidity, windMps, windToDeg }
+  return { label, season, autumn, sun, ...sky, wetness, visibilityKm, turbidity, windMps, windToDeg }
 }
 
 // Find the evening light on this date at this circuit. At extreme latitudes

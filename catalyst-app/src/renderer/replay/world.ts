@@ -16,6 +16,7 @@ import type { ReplayWorld } from './engine'
 import { AcSurface, buildFarField, loadAcTrack } from './acTrack'
 import { patchWorldMaterial, type SurfaceKind } from './surfaces'
 import { TrackEdges } from './align'
+import { rubberIn } from './racingLine'
 import { releaseWhenUploaded, replayProfile } from './budget'
 
 export interface TerrainData {
@@ -171,6 +172,7 @@ export async function buildModelWorld(track: ReplayTrack, terrain: TerrainData |
   const road = new RoadModel(track, frame)
   const group = new THREE.Group()
   group.name = 'world'
+  let trackEdges: TrackEdges
   const textures: THREE.Texture[] = []
   const model = await loadAcTrack({ ...source, frame, maxAnisotropy, onStep })
   try {
@@ -213,6 +215,9 @@ export async function buildModelWorld(track: ReplayTrack, terrain: TerrainData |
     const ground = buildGround(groundY, groundColor.multiplyScalar(0.62))
     patchWorldMaterial(ground.material as THREE.Material, 'ground')
     group.add(ground)
+    // The laps line up with the model's own road edges (its track.json), else Garmin's line ± half the width.
+    trackEdges = source.layout.edges?.length ? TrackEdges.fromModel(source.layout.edges, model.matrix) : TrackEdges.fromRoad(road)
+    rubberIn(model.group, trackEdges)
     console.info(`[replay] track model ${source.model.id}: ${(model.triangles / 1e6).toFixed(2)} M triangles, ${model.surface.triangleCount.toLocaleString()} on the surface index`)
     // A constrained device keeps no CPU copy of what is on the GPU (budget.ts); the
     // surface index above has its own.
@@ -224,9 +229,7 @@ export async function buildModelWorld(track: ReplayTrack, terrain: TerrainData |
   }
 
   return {
-    group, road, frame, edges: null, note: null, trees: 0,
-    // The laps line up with the model's own road edges (its track.json), else Garmin's line ± half the width.
-    trackEdges: source.layout.edges?.length ? TrackEdges.fromModel(source.layout.edges, model.matrix) : TrackEdges.fromRoad(road),
+    group, road, frame, edges: null, note: null, trees: 0, trackEdges,
     // The model's ground and roads, and the trees and stands on them.
     shadowBounds: model.surface.bounds.clone().expandByVector(new THREE.Vector3(10, 30, 10)),
     horizon: HORIZON.clone(),

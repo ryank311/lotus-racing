@@ -120,9 +120,13 @@ const FOLIAGE_COLOR = /* glsl */`
       if (uSeason.y > 0.0) {
         vec2 grove = texture2D(uMacro, vWorldPos.xz * 0.0065 + vWorldPos.y * 0.001).rg;
         float hue = clamp(uCrown.x + dot(grove - 0.5, vec2(1.45, 1.08)), 0.0, 1.0);
-        vec3 color = mix(vec3(2.49, 0.122, 0.041), vec3(2.68, 0.65, 0.062), smoothstep(0.0, 0.6, hue));
-        color = mix(color, vec3(2.58, 1.59, 0.14), smoothstep(0.5, 1.0, hue));
-        c = mix(c, color * c.g, 0.95 - 0.68 * smoothstep(0.61, 0.8, grove.g));
+        // Scarlet, russet, then gold: a leaf's red is some three to five
+        // times its green, never a pure red.
+        vec3 color = mix(vec3(1.86, 0.37, 0.12), vec3(1.92, 0.83, 0.2), smoothstep(0.0, 0.55, hue));
+        color = mix(color, vec3(2.02, 1.46, 0.27), smoothstep(0.5, 1.0, hue));
+        // Neighbours turn weeks apart, and some hold their green to the end.
+        float turned = smoothstep(0.1 + 0.6 * grove.r, 0.35 + 0.6 * grove.r, uSeason.y);
+        c = mix(c, color * c.g, turned * (0.93 - 0.68 * smoothstep(0.58, 0.78, grove.g)));
       }
       // Shrubs, distant woodland and a fallback while branches decode.
       c = mix(c, c.g * vec3(0.76, 0.69, 0.56), 0.9 * uSeason.z);

@@ -219,7 +219,9 @@ export interface MipSize { width: number; height: number }
  * fits within `max` on its long side: up to the first level that fits (with
  * `blockAligned`, the first that fits and is whole 4×4 blocks, as S3TC and
  * BPTC need of the largest level). 0 when the texture already fits, has no
- * smaller levels, or no level qualifies (then it stays as authored).
+ * smaller levels, or no level qualifies (then it stays as authored): one
+ * under half of `max` does not, or a tree a little over the cap would come
+ * down to a few pixels.
  */
 export function mipLevelsToSkip(levels: readonly MipSize[], max: number, blockAligned = false): number {
   if (levels.length < 2 || !Number.isFinite(max)) return 0
@@ -227,6 +229,7 @@ export function mipLevelsToSkip(levels: readonly MipSize[], max: number, blockAl
     const { width, height } = levels[k]
     if (Math.max(width, height) > max) continue
     if (k === 0) return 0
+    if (blockAligned && Math.max(width, height) * 2 <= max) return 0
     if (blockAligned && (width % 4 || height % 4)) continue
     return k
   }

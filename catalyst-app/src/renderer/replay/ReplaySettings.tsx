@@ -27,6 +27,7 @@ const SEASON_TITLES: Record<SeasonChoice, string> = {
   fall: 'Copper, gold and red foliage',
   winter: 'Bare branches, evergreens and pale grass',
 }
+const EARLY_FALL = 'The leaves are only starting to turn'
 const dateLabel = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 const ramp = `linear-gradient(to right, ${SPEED_RAMP.map(([t, color]) => `${color} ${t * 100}%`).join(', ')})`
@@ -158,7 +159,7 @@ export function ReplaySettings({ engine, scene, lap, view, lines, onLines, compa
           </label>)}
         </div>
         <p id={id + '-season-info'}>{season === 'auto'
-          ? day ? `${SEASON_NAMES[look.season]} · ${SEASON_TITLES[look.season]}` : 'No lap date · Summer by default'
+          ? day ? `${SEASON_NAMES[look.season]} · ${look.season === 'fall' && look.autumn < 0.5 ? EARLY_FALL : SEASON_TITLES[look.season]}` : 'No lap date · Summer by default'
           : SEASON_TITLES[season]}</p>
       </div>
       <div className="replay-graphics">

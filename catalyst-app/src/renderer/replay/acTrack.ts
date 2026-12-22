@@ -335,6 +335,8 @@ function worldMaterial(material: THREE.Material, maxAnisotropy: number, textures
   // The green-painted run-off tarmac: weathered, duller paint that sits with the grass.
   if (/^ASPHALT-GREEN/i.test(m.name)) out.color.multiply(GREEN_PAINT)
   out.userData = userData
+  // Its place against the racing line (racingLine.ts).
+  if (kind === 'road') out.defines = { ...out.defines, RUBBER_LINE: 1 }
   // Leaves and fences: sides, edges and the foliage's light (foliage.ts).
   if (out.alphaTest > 0) patchCutoutMaterial(out, kind)
   // Painted run-off keeps the tarmac's aggregate, softened by the paint.

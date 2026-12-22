@@ -27,6 +27,14 @@ export async function parseGlb(buffer: ArrayBuffer): Promise<THREE.Group> {
       if (m.map) m.map.anisotropy = Math.max(m.map.anisotropy, Number.isFinite(textureMax.car) ? 2 : 8)
       const glass = m.transmission > 0 || (m.transparent && /glass|window|windscreen|windshield/i.test(`${m.name} ${mesh.name}`))
       if (!glass) {
+        // Game exports often shine tyres as half metal. Rubber is a dull
+        // dielectric that returns some 4 % of the light.
+        if (/ty(?:re|er)|tire(?!d)|rubber/i.test(m.name) && 'metalness' in m) {
+          m.metalness = 0
+          m.metalnessMap = null
+          m.roughness = m.roughnessMap ? 1 : Math.max(m.roughness, 0.88)
+          if (!m.map) m.color.setScalar(THREE.MathUtils.clamp(m.color.g, 0.026, 0.045))
+        }
         // Some models export the entire dashboard and wheel as a blended
         // cutout. Without depth writes the column shows through the rim
         // and the front of the dash disappears behind its back face.
@@ -46,7 +54,12 @@ export async function parseGlb(buffer: ArrayBuffer): Promise<THREE.Group> {
       m.transparent = true
       m.opacity = Math.min(m.opacity, 0.22)
       m.depthWrite = false
-      if (m.color && m.color.r + m.color.g + m.color.b > 1.5) m.color.setScalar(0.12)
+      // Some exports fake a reflective pane with metal. A metal mirrors the whole view.
+      m.metalness = 0
+      m.metalnessMap = null
+      // Clear or grey glass scatters next to nothing. Coloured lamp lenses keep their colour.
+      const { r, g, b } = m.color
+      if (Math.max(r, g, b) - Math.min(r, g, b) < 0.15 && g > 0.03) m.color.setScalar(0.03)
     }
   })
   return root

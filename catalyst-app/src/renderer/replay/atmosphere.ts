@@ -22,10 +22,14 @@ const LANDSCAPE = {
   fall: { ground: new THREE.Color(0.14, 0.12, 0.061), woods: new THREE.Color(0.102, 0.051, 0.021) },
   winter: { ground: new THREE.Color(0.175, 0.139, 0.092), woods: new THREE.Color(0.072, 0.069, 0.061) },
 }
+const TARMAC = new THREE.Color(0.088, 0.086, 0.084)
 // ∫ (1 + 1.6 cos θ) / 2.6 · cos θ dω: the deck's irradiance per unit zenith radiance.
 const DECK_IRRADIANCE = (Math.PI + 1.6 * 2 * Math.PI / 3) / 2.6
 // Scene-referred middle grey for a fully adapted exposure.
-const KEY = 1.44
+const KEY = 1.6
+// A grey sky fills the frame with its own light. Metered like a sunny day it
+// comes out as dusk, so it is exposed up, as a camera's operator would.
+const OVERCAST_LIFT = 0.28
 
 // The picture's look: AgX (photographic highlight roll-off, no hue skew)
 // with a little more contrast and saturation than its neutral base, like a
@@ -103,6 +107,7 @@ export class Atmosphere {
   private envSky: SkyDome
   private envScene = new THREE.Scene()
   private envGround: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>
+  private envRoad: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>
   private envWoods: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>
   private envTarget: THREE.WebGLRenderTarget | null = null
   private pmrem: THREE.PMREMGenerator | null = null
@@ -120,9 +125,12 @@ export class Atmosphere {
     // The environment's world: the sky, a ring of woods on the horizon and the ground.
     this.envGround = new THREE.Mesh(new THREE.CircleGeometry(60, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ toneMapped: false }))
     this.envGround.position.y = -2
+    // A car stands on tarmac: from 8° down its sides reflect the road, not grass.
+    this.envRoad = new THREE.Mesh(new THREE.CircleGeometry(14, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ toneMapped: false }))
+    this.envRoad.position.y = -1.98
     this.envWoods = new THREE.Mesh(new THREE.CylinderGeometry(50, 50, 4.2, 48, 1, true), new THREE.MeshBasicMaterial({ side: THREE.BackSide, toneMapped: false }))
     this.envWoods.position.y = 0.6
-    this.envScene.add(this.envSky, this.envGround, this.envWoods)
+    this.envScene.add(this.envSky, this.envGround, this.envRoad, this.envWoods)
   }
 
   setQuality(quality: ShadowQuality) {
@@ -157,10 +165,10 @@ export class Atmosphere {
     const sunColor = new THREE.Color().fromArray(extinction(p, elev))
     sunColor.multiplyScalar(1 / Math.max(sunColor.r, sunColor.g, sunColor.b, 1e-6))
     const dusk = 1 - THREE.MathUtils.smoothstep(elev, 0.06, 0.31)
-    sunColor.g *= 1 - 0.32 * dusk
-    sunColor.b *= 1 - 0.55 * dusk
+    sunColor.g *= 1 - 0.2 * dusk
+    sunColor.b *= 1 - 0.36 * dusk
     // A small shift in direct light, without moving the recorded sun.
-    if (look.season === 'fall') sunColor.multiply(new THREE.Color(1.07, 0.98, 0.86))
+    if (look.autumn > 0) sunColor.multiply(new THREE.Color(1, 1, 1).lerp(new THREE.Color(1.07, 0.98, 0.86), look.autumn))
     if (look.season === 'winter') sunColor.multiply(new THREE.Color(0.95, 0.99, 1.095))
     const clearSunLevel = ratio * lum(clearSky)
     // Scale to the units: clear-sky white level reads 1.
@@ -179,7 +187,7 @@ export class Atmosphere {
     const horizon = horizonRadiance(state)
     const whiten = Math.min(1, 0.25 + 0.6 * (1 - look.visibilityKm / 32))
     state.haze = horizon.clone().lerp(new THREE.Color(0.91, 0.97, 1.06).multiplyScalar(lum(horizon) * 1.32), whiten)
-    if (look.season === 'fall') state.haze.multiply(new THREE.Color(1.08, 1, 0.92))
+    if (look.autumn > 0) state.haze.multiply(new THREE.Color(1, 1, 1).lerp(new THREE.Color(1.08, 1, 0.92), look.autumn))
     if (look.season === 'winter') state.haze.multiply(new THREE.Color(0.9, 0.99, 1.12))
     const sunThrough = (1 - look.overcast) ** 2
     state.hazeSun = sunColor.clone().multiplyScalar(sunNormal / scale * 0.0025 * (32 / look.visibilityKm) ** 0.5 * sunThrough)
@@ -197,14 +205,16 @@ export class Atmosphere {
     this.shadows.setSun(sun, look.overcast >= 0.99 ? sunThroughCloud * 3 : 1 - 0.4 * look.overcast, Math.min(1, look.overcast * 1.2 + look.cumulus * 0.15))
     // Exposure: most of the way to a fixed middle grey.
     const level = lum(skyE) + lum(sunColor) * sunIntensity * elev
-    const exposure = KEY * Math.PI / level * (level / Math.PI) ** 0.15 * (1 - 0.3 * dusk * sunThrough)
+    const exposure = KEY * Math.PI / level * (level / Math.PI) ** 0.15 * (1 - 0.3 * dusk * sunThrough) * (1 + OVERCAST_LIFT * look.overcast * (1 - 0.6 * look.rain))
     this.renderer.toneMappingExposure = exposure
     // The environment: sky, woods and ground, lit by the same light (scene units).
     const total = skyE.clone().add(sunColor.clone().multiplyScalar(sunIntensity * elev))
     const hazeScene = state.haze.clone().multiplyScalar(scale)
-    const landscape = LANDSCAPE[look.season]
-    this.envGround.material.color.copy(landscape.ground).multiply(total).multiplyScalar(1 / Math.PI)
-    const woods = landscape.woods.clone().multiply(skyE.clone().add(sunColor.clone().multiplyScalar(sunIntensity * elev * 0.35))).multiplyScalar(1 / Math.PI)
+    const landscape = LANDSCAPE[look.season === 'fall' ? 'summer' : look.season]
+    const ground = landscape.ground.clone().lerp(LANDSCAPE.fall.ground, look.autumn), trees = landscape.woods.clone().lerp(LANDSCAPE.fall.woods, look.autumn)
+    this.envGround.material.color.copy(ground).multiply(total).multiplyScalar(1 / Math.PI)
+    this.envRoad.material.color.copy(TARMAC).multiply(total).multiplyScalar((1 - 0.35 * look.wetness) / Math.PI)
+    const woods = trees.multiply(skyE.clone().add(sunColor.clone().multiplyScalar(sunIntensity * elev * 0.35))).multiplyScalar(1 / Math.PI)
     this.envWoods.material.color.copy(woods.lerp(hazeScene, Math.min(0.6, 0.5 * (1 - Math.exp(-0.5 * 3.912 / look.visibilityKm)))))
     this.scale = scale
     this.state = { look, exposure, sunIntensity, sunColor, skyIrradiance: skyE, hazeColor: hazeScene }
@@ -228,8 +238,9 @@ export class Atmosphere {
     u.uFogFalloff.value = look.visibilityKm < 4 ? 1 / 70 : 1 / 1500
     u.uFogBase.value = this.groundY
     u.uWet.value = look.wetness
-    u.uSeason.value.set(+(look.season === 'spring'), +(look.season === 'fall'), +(look.season === 'winter'))
+    u.uSeason.value.set(+(look.season === 'spring'), look.autumn, +(look.season === 'winter'))
     u.uRain.value = look.rain
+    u.uSunDisc.value = 1 - THREE.MathUtils.smoothstep(look.overcast, 0.55, 0.95)
     u.uCumulus.value = look.cumulus
     u.cloudNoise.value = this.sky.uniforms.cloudNoise.value
     // Each particle layer has one tint. Apply the camera curve once here
@@ -284,6 +295,7 @@ export class Atmosphere {
     this.pmrem = null
     this.envSky.dispose()
     this.envGround.geometry.dispose(); this.envGround.material.dispose()
+    this.envRoad.geometry.dispose(); this.envRoad.material.dispose()
     this.envWoods.geometry.dispose(); this.envWoods.material.dispose()
     this.sky.uniforms.cloudNoise.value.dispose()
     this.pending = true

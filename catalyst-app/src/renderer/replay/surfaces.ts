@@ -30,6 +30,8 @@ export const WORLD_UNIFORMS = {
   /** Spring, fall, winter. Zero keeps the original summer materials. */
   uSeason: { value: new THREE.Vector3() },
   uRain: { value: 0 },
+  /** How far the sun shows as a disc, 1 clear – 0 behind a solid deck. */
+  uSunDisc: { value: 1 },
   uCumulus: { value: 0 },
   cloudNoise: { value: null as THREE.Data3DTexture | null },
   uBreeze: { value: new THREE.Vector2() },
@@ -162,6 +164,14 @@ varying float vLensScale;
 attribute float edgeDistance;
 varying float vEdge;
 #endif
+#ifdef RUBBER_LINE
+attribute vec3 rubber;
+varying vec3 vRubber;
+#endif
+#ifdef CAR_BODY
+attribute vec4 skyLoss;
+varying vec4 vSkyLoss;
+#endif
 #ifdef LEAF_CANOPY
 uniform vec3 uSunDir;
 uniform vec2 uBreeze;
@@ -197,6 +207,12 @@ const VERTEX_MAIN = /* glsl */`
   vLensScale = min(1.0, 1.732 / projectionMatrix[1][1]);
   #ifdef ROAD_SHOULDER
     vEdge = edgeDistance;
+  #endif
+  #ifdef RUBBER_LINE
+    vRubber = rubber;
+  #endif
+  #ifdef CAR_BODY
+    vSkyLoss = skyLoss;
   #endif
   #if defined( WORLD_LIT ) && defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
     // The world's shadow maps (shadows.ts), offset along the normal as three does.
@@ -258,19 +274,34 @@ float turfLuma(vec3 c) {
   #endif
 }
 vec3 turfAlbedo( float luma, float straw, float clump, float dry ) {
-  vec3 t = mix( vec3( 0.071, 0.113, 0.029 ), vec3( 0.034, 0.082, 0.03 ), smoothstep( 0.35, 0.72, clump ) );
+  vec3 t = mix( vec3( 0.071, 0.113, 0.029 ), vec3( 0.047, 0.084, 0.026 ), smoothstep( 0.35, 0.72, clump ) );
   float sunBleached = 0.63 * smoothstep( 0.4, 0.83, dry ) + 0.22 * straw;
   t = mix(t, vec3(0.17, 0.142, 0.057), sunBleached);
   // New shoots, patches of cured grass and finally dormant straw. Apply
   // the same albedo at every distance, including the roots of 3D blades.
   t = mix(t, vec3(0.054, 0.148, 0.036), uSeason.x * 0.72);
-  t = mix(t, vec3(0.174, 0.121, 0.045), uSeason.y * (0.24 + 0.55 * dry));
+  t = mix(t, vec3(0.174, 0.121, 0.045), uSeason.y * (0.13 + 0.42 * dry));
   t = mix(t, vec3(0.206, 0.151, 0.092), uSeason.z * (0.75 + 0.23 * dry));
   luma *= mix(0.77, 1.14, smoothstep(0.22, 0.78, clump)) * (0.92 + 0.23 * sunBleached);
   luma *= 1.0 + dot(uSeason, vec3(0.11, 0.035, 0.27));
   return t * luma / max( dot( t, vec3( 0.2126, 0.7152, 0.0722 ) ), 1e-4 );
 }
 // Keep roads, roofs, water and bare earth in the distant aerial photo.
+// An aerial photo is light, not pigment: the air below the plane veils it
+// blue, sunlit fields come out near white and the shade between crowns is
+// navy. Take the veil off, bring it to the reflectance of land and fill the
+// shade, which the scene's own sun and sky light again.
+vec3 aerialAlbedo(vec3 c) {
+  vec3 land = max(c - vec3(0.012, 0.026, 0.066), c * 0.16) * 0.6;
+  float shade = 1.0 - smoothstep(0.012, 0.05, land.g);
+  land = mix(land, max(land, vec3(0.021, 0.034, 0.013)), shade);
+  land.b = min(land.b, mix(1.0, 0.6, shade) * max(land.r, land.g));
+  // Pasture stays green through the summer. The photo is often a dry one.
+  float plants = smoothstep(0.004, 0.035, land.g - land.b) * smoothstep(-0.05, 0.0, land.g - land.r);
+  float luma = dot(land, vec3(0.2126, 0.7152, 0.0722));
+  float summer = max(0.0, 1.0 - dot(uSeason, vec3(1.0)));
+  return mix(land, luma * vec3(0.78, 1.16, 0.38), 0.5 * plants * summer);
+}
 vec3 seasonalFields(vec3 c) {
   float plants = smoothstep(0.006, 0.055, c.g - c.b) * smoothstep(-0.065, 0.0, c.g - c.r);
   float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -286,7 +317,11 @@ varying float vLensScale;
 #ifdef ROAD_SHOULDER
 varying float vEdge;
 #endif
+#ifdef RUBBER_LINE
+varying vec3 vRubber;
+#endif
 uniform vec3 uSunDir;
+uniform float uSunDisc;
 uniform vec3 uHazeColor;
 uniform vec3 uHazeSun;
 uniform float uFogDensity;
@@ -477,6 +512,24 @@ const DETAIL = {
   road: /* glsl */`
   ${PAVEMENT}
   diffuseColor.rgb *= (1.0 + 0.72 * grain * worldFade + (wear.g - 0.5) * 0.16) * mix(0.84, 1.16, worldMacro.r);
+  float rubbered = 0.0;
+  #ifdef RUBBER_LINE
+    if (vRubber.y > 0.0) {
+      // No two cars take the same line: the pair of tyre tracks drifts and
+      // blurs into one broad band, streaked along the way they went.
+      float drift = texture2D(uMacro, vec2(0.37, vRubber.z * 0.0061)).g - 0.5;
+      float off = vRubber.x + drift * 1.9 + (worldMacro.b - 0.5) * 0.5;
+      float track = abs(abs(off) - 0.8);
+      float band = 0.5 * exp(-track * track * 2.6) + 0.62 * exp(-off * off * 0.17);
+      vec2 along = vec2(vRubber.x * 0.31, vRubber.z * 0.0047);
+      float streaks = texture2D(uMacro, along).r * 0.62 + texture2D(uMacro, along * vec2(3.7, 2.3) + 0.41).r * 0.38;
+      rubbered = clamp(band * (0.3 + 0.7 * vRubber.y) * (0.35 + 1.3 * streaks), 0.0, 1.0);
+      // Off the line it stays pale with dust and worn stone.
+      float dusty = smoothstep(2.0, 5.0, abs(off)) * min(1.0, vRubber.y * 2.0);
+      diffuseColor.rgb *= mix(vec3(1.0), vec3(1.13, 1.115, 1.08), dusty * (0.6 + 0.8 * wear.r));
+      diffuseColor.rgb *= 1.14 - 0.72 * rubbered;
+    }
+  #endif
   #ifdef GENERATED_ROAD
     // The public road's UV origin runs down the mean driven line. Soften
     // the pair of polished tyre tracks into one broad rubbered-in strip.
@@ -578,7 +631,7 @@ const DETAIL = {
 // After roughnessmap_fragment.
 const ROUGHNESS = {
   road: /* glsl */`
-  float polish = 0.16 * (wear.a - 0.5) + 0.18 * (worldDetail.a - 0.65);
+  float polish = 0.16 * (wear.a - 0.5) + 0.18 * (worldDetail.a - 0.65) + 0.15 * rubbered;
   roughnessFactor = mix(roughnessFactor * 0.88 - polish, 0.325 - 1.15 * polish, uWet);
   roughnessFactor = mix(roughnessFactor, 0.07, worldPuddle);
 `,
@@ -691,6 +744,12 @@ function patchShader(shader: THREE.WebGLProgramParametersWithUniforms, kind: Sur
       directLight.color *= cloudLight();
       directLight.color *= ( directLight.visible && receiveShadow ) ? worldSunShadow( directionalLightShadow, directionalShadowMap[ i ], vDirectionalShadowCoord[ i ] ) : 1.0;
     #endif`))
+  // Cloud over the sun spreads its light: no sharp highlight without a disc.
+  f = f.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+    reflectedLight.directSpecular *= uSunDisc;
+    #ifdef USE_CLEARCOAT
+      clearcoatSpecularDirect *= uSunDisc;
+    #endif`)
   // Haze in linear light, before tone mapping; three's own fog is not used.
   f = f.replace('#include <tonemapping_fragment>', `
     gl_FragColor.rgb = worldHaze( gl_FragColor.rgb );
@@ -709,7 +768,7 @@ export interface SurfaceOptions {
 /** Patches a world material (MeshStandardMaterial or MeshLambertMaterial) in place. */
 export function patchWorldMaterial(material: THREE.Material, kind: SurfaceKind, extraFragment?: FragmentPatch, cacheKey = '', options: SurfaceOptions = {}) {
   if (kind === 'far' && !extraFragment) {
-    extraFragment = f => f.replace('#include <map_fragment>', '#include <map_fragment>\n diffuseColor.rgb = seasonalFields(diffuseColor.rgb);')
+    extraFragment = f => f.replace('#include <map_fragment>', '#include <map_fragment>\n diffuseColor.rgb = seasonalFields(aerialAlbedo(diffuseColor.rgb));')
   }
   const detail = Math.round((options.detail ?? 1) * 100) / 100
   material.onBeforeCompile = shader => patchShader(shader, kind, extraFragment, detail)
@@ -734,7 +793,7 @@ const BODY_REFLECTION = THREE.ShaderChunk.envmap_physical_pars_fragment.replace(
           local = textureLod(uRear, uv, max(0.0, roughness * 13.0 - 0.65)) * smoothstep(0.0, 0.06, min(edge.x, edge.y));
         }
       } else {
-        local = textureLod(uTrack, reflectVec, clamp(roughness * 8.0 - 0.35, 0.0, 4.0));
+        local = textureLod(uTrack, reflectVec, clamp(roughness * 8.0 + 0.4, 0.0, 5.0));
       }
       envMapColor.rgb += (local.rgb - local.a * envMapColor.rgb) * (1.0 - smoothstep(0.18, 0.55, roughness));
     }
@@ -782,6 +841,66 @@ void rainOnGlass(inout vec3 light, inout float alpha) {
 }
 `
 
+// The light the car keeps from itself (occlusion.ts), on what the sky and
+// ground give: arches, sills, ducts and the cabin. Light bounced between
+// pale surfaces fills a hollow (Jimenez et al. 2016), and reflections go
+// with the share of the view that is open.
+const VEHICLE_OCCLUSION = /* glsl */`
+  {
+    #ifdef FLIP_SIDED
+      vec2 lost = vec2(1.0 - vSkyLoss.w);
+    #elif defined(DOUBLE_SIDED)
+      vec2 lost = gl_FrontFacing ? vSkyLoss.xy : vec2(1.0 - vSkyLoss.w);
+    #else
+      vec2 lost = vSkyLoss.xy;
+    #endif
+    vec2 open = 1.0 - clamp(lost, 0.0, 1.0);
+    if (vSkyLoss.z > 0.1) {
+      // A wheel turns under its arch: the tread is roofed over, the inner
+      // face looks into the car and the outer face sees out past the wing.
+      // Spokes are thin and few vertices carry them: what is baked errs dark.
+      open = mix(open, vec2(1.0), vec2(0.2, 0.4));
+      float outward = clamp((vSkyLoss.z - 0.6) * 2.5, -1.0, 1.0);
+      float up = inverseTransformDirection(geometryNormal, viewMatrix).y;
+      float roofed = mix(0.5, 0.93, smoothstep(-0.5, 0.7, up));
+      open *= 1.0 - (outward > 0.0 ? mix(roofed, 0.12, outward) : mix(roofed, 0.88, -outward));
+    }
+    // From the seat the eye, or the camera's exposure, opens to the cabin.
+    if (uInCabin) open = 0.12 + 0.88 * sqrt(open);
+    vec3 pigment = min(material.diffuseColor, vec3(0.9));
+    vec3 bounced = ((open.x * (2.0404 * pigment - 0.3324) + (0.6417 - 4.7951 * pigment)) * open.x + 2.7552 * pigment + 0.6903) * open.x;
+    reflectedLight.indirectDiffuse *= max(vec3(open.x), bounced);
+    #ifdef CAR_MIRROR
+      if (seenBehind) open.y = 1.0;
+    #endif
+    float facing = saturate(dot(geometryNormal, geometryViewDir));
+    reflectedLight.indirectSpecular *= computeSpecularOcclusion(facing, open.y, material.roughness);
+    #ifdef USE_CLEARCOAT
+      clearcoatSpecularIndirect *= computeSpecularOcclusion(facing, open.y, material.clearcoatRoughness);
+    #endif
+  }
+`
+
+// Glass has no colour of its own to speak of. What it shows is a tint over
+// the cabin and, at full strength on top, the reflection: blended by the
+// tint alone the sky in a windscreen would be a fifth as bright as in the
+// paint beside it. Opacity becomes the light the pane holds back.
+const GLASS_BLEND = /* glsl */`
+  if (OTHER_CAR || !uInCabin) {
+    float facing = saturate(dot(geometryNormal, geometryViewDir));
+    float mirrored = 0.08 + 0.92 * pow(1.0 - facing, 5.0);
+    float shown = 1.0 - (1.0 - diffuseColor.a) * (1.0 - mirrored);
+    vec3 gloss = totalSpecular;
+    #ifdef TONE_MAPPING
+      // Straight to the screen the blend is of display values: a glint
+      // brighter than white needs the opacity to show as one.
+      shown = max(shown, saturate(dot(gloss, vec3(0.2126, 0.7152, 0.0722)) * toneMappingExposure * 0.5));
+    #endif
+    outgoingLight = ((totalDiffuse + totalEmissiveRadiance) * diffuseColor.a + gloss) / max(shown, 0.001);
+    diffuseColor.a = shown;
+  }
+`
+
 // Only explicitly named rear lamp materials. Leave glass covers, other
 // lights, red paint, reflectors and calipers alone. The authored lens map
 // shapes the light. Preserve red highlights through the camera response,
@@ -815,8 +934,13 @@ export function patchVehicle(root: THREE.Object3D, ownCar: boolean): THREE.IUnif
       material.onBeforeCompile = shader => {
         Object.assign(shader.uniforms, VEHICLE_UNIFORMS)
         if (lamp) shader.uniforms.uBrake = stop
+        shader.defines = { ...shader.defines, CAR_BODY: 1 }
         patchShader(shader, 'far', fragment => {
-          let f = fragment.replace('#include <envmap_physical_pars_fragment>', `
+          let f = 'varying vec4 vSkyLoss;\n' + fragment.replace('#include <aomap_fragment>', `#include <aomap_fragment>\n${VEHICLE_OCCLUSION}`)
+          // Black trim, rubber and carbon still return 2 % of the light.
+          if (!material.userData.replayGlass) f = f.replace('#include <map_fragment>', `#include <map_fragment>
+            diffuseColor.rgb = max(diffuseColor.rgb, vec3(0.02));`)
+          f = f.replace('#include <envmap_physical_pars_fragment>', `
             uniform samplerCube uTrack;
             uniform bool uTrackReady;
             uniform bool uInCabin;
@@ -835,13 +959,15 @@ export function patchVehicle(root: THREE.Object3D, ownCar: boolean): THREE.IUnif
               // rain smooths it further, retaining the geometric AA term.
               float film = smoothstep(0.2, 0.8, uRain);
               float coat = material.clearcoat;
-              material.clearcoat = mix(coat, 1.0, min(1.0, coat * (1.0 + film)));
+              material.clearcoat = mix(coat, 1.0, min(1.0, coat * (1.7 + film)));
               float floorRoughness = min(1.0, 0.045 + geometryRoughness);
-              material.clearcoatRoughness = max(floorRoughness, material.clearcoatRoughness * (0.8 - 0.28 * film));
+              material.clearcoatRoughness = max(floorRoughness, material.clearcoatRoughness * (0.6 - 0.16 * film));
               material.roughness = max(floorRoughness, material.roughness * (1.0 - coat * 0.23));
             #endif`)
           if (mirror) f = f.replace('#include <normal_fragment_maps>', `
             #include <normal_fragment_maps>
+            #define CAR_MIRROR
+            bool seenBehind = false;
             if (uRearReady && metalnessFactor > 0.45) {
               for (int i = 0; i < 3; ++i) {
                 vec3 offset = vWorldPos - uRearCenter[i].xyz;
@@ -850,6 +976,7 @@ export function patchVehicle(root: THREE.Object3D, ownCar: boolean): THREE.IUnif
                   vec3 aim = mat3(viewMatrix) * normalize(uRearNormal[i] + offset * (i == 0 ? 0.0 : 1.15));
                   if (dot(aim, normal) > 0.62) {
                     normal = aim;
+                    seenBehind = true;
                     roughnessFactor = 0.055;
                     metalnessFactor = 1.0;
                     diffuseColor.rgb = vec3(0.82);
@@ -858,7 +985,13 @@ export function patchVehicle(root: THREE.Object3D, ownCar: boolean): THREE.IUnif
               }
             }`)
           if (glass) f = f.replace('void main() {', RAIN_ON_GLASS + 'void main() {')
-            .replace('#include <opaque_fragment>', `
+          if (material.userData.replayGlass) f = f.replace('#include <lights_physical_fragment>', `
+              #include <lights_physical_fragment>
+              // Polished, and it reflects at both faces of the pane.
+              material.roughness = max(0.05, min(material.roughness, 0.07 + geometryRoughness));
+              material.specularColorBlended = max(material.specularColorBlended, vec3(0.075));`)
+            .replace('#include <opaque_fragment>', `${GLASS_BLEND.replace('OTHER_CAR', String(!ownCar))}\n#include <opaque_fragment>`)
+          if (glass) f = f.replace('#include <opaque_fragment>', `
               if (uInCabin) {
                 diffuseColor.a *= 0.12;
                 // Seen from inside, only the back of the outer pane gets wet.
@@ -872,7 +1005,7 @@ export function patchVehicle(root: THREE.Object3D, ownCar: boolean): THREE.IUnif
           return f
         }, 0)
       }
-      material.customProgramCacheKey = () => `vehicle:${+mirror}:${+glass}:${+painted}:${+lamp}`
+      material.customProgramCacheKey = () => `vehicle:${+ownCar}:${+mirror}:${+glass}:${+!!material.userData.replayGlass}:${+painted}:${+lamp}`
       material.needsUpdate = true
     }
   })

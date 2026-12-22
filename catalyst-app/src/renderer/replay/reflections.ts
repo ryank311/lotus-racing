@@ -169,7 +169,7 @@ export class TrackReflections {
     }
     const driver = cabin === 'driver'
     if (!driver && !this.probe) {
-      this.probe = new THREE.CubeCamera(0.35, 220, cameraTarget(new THREE.WebGLCubeRenderTarget(128, FILTER)))
+      this.probe = new THREE.CubeCamera(0.35, 220, cameraTarget(new THREE.WebGLCubeRenderTarget(256, FILTER)))
       this.probe.layers.set(WORLD_LAYER)
       this.probe.layers.enable(SURFACE_LAYER)
     }

@@ -19,6 +19,7 @@ import { buildLapLine } from './roadMesh'
 import { LensPass } from './lens'
 import { Atmosphere, installToneMapping } from './atmosphere'
 import { SHADOW_QUALITY, markCarCasters } from './shadows'
+import { bakeOcclusion } from './occlusion'
 import { disposeDetailTextures, ensureDetailTextures, patchVehicle } from './surfaces'
 import { markReflectors, rearViewsOf, TrackReflections, VEHICLE_UNIFORMS } from './reflections'
 import { Precipitation } from './precipitation'
@@ -476,6 +477,13 @@ export class ReplayEngine {
     else setTimeout(task, 200)
   }
 
+  // The car's own shade on sky light, before its two-sided parts are split
+  // (both halves share it). A tablet skips the work and the memory.
+  private shadeBody(body: THREE.Object3D) {
+    if (this.lost || replayProfile().constrained) return
+    try { bakeOcclusion(this.renderer, body) } catch (error) { console.warn('[replay] car shading unavailable', error) }
+  }
+
   /**
    * A new car body after the scene was prepared: hidden (placeCars) while its
    * shaders compile in parallel, so no frame waits on them; shown when they
@@ -810,6 +818,7 @@ export class ReplayEngine {
       const fitted = fittedModel(model, fit)
       // Before the ghost's copy, which takes the rig along.
       if (!fit.staticWheels) rigWheels(fitted, fit, 'car')
+      this.shadeBody(fitted)
       // After the rig (which moves and cuts meshes), before the ghost's copy (which drops the halves).
       splitDoubleSided(fitted)
       this.car.body = fitted
@@ -870,6 +879,7 @@ export class ReplayEngine {
       if (rival.model && rig.fit) {
         body = fittedModel(rival.model, rig.fit)
         if (!rig.fit.staticWheels) rigWheels(body as THREE.Group, rig.fit, 'other car')
+        this.shadeBody(body)
       } else body = buildPlaceholder(preset, rival.color)
       tintCar(body, rival.color, this.rivalMarked ? RIVAL_TINT : 0)
       rig.stop = patchVehicle(body, false)

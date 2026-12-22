@@ -862,12 +862,16 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   into the session to position the sun. A minimum elevation of 4° preserves
   visibility. Garmin's description, humidity and temperature determine
   cloud cover, rain and visibility. Recorded surface conditions take
-  precedence over estimates from rain, drizzle or mist.
+  precedence over estimates from rain, drizzle or mist. In fall the leaves
+  turn over about five weeks, by the date and the circuit's latitude
+  (late October at VIR). Choosing Fall by hand shows the peak.
 - `sky.ts`, `clouds.ts` and `atmosphere.ts` combine the Preetham sky model
   with drifting layers of cloud. Sunlight, cloud shading, height-dependent
   haze and the reflection environment share a sun direction. The renderer
   filters the sky over surrounding woodland and ground for ambient lighting
-  and reflections. AgX tone mapping rolls off bright highlights.
+  and reflections. A car reflects tarmac below it, then grass and trees.
+  A solid cloud deck takes away the sun's sharp highlights and raises the
+  exposure. AgX tone mapping rolls off bright highlights.
 - `precipitation.ts` draws wind-driven rain and tyre spray. A wet road can
   produce spray after the rain stops. In onboard views, `surfaces.ts`
   draws water beads on the outer panes of models with transparent glass.
@@ -879,6 +883,10 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   for reflective mirrors, including a solid rival. A wet road reflects
   nearby structures and cars across the contact plane under the tyres.
   The reflection fades where the road curves away from that plane.
+- `occlusion.ts` works out, once per car model, how much sky and ground each
+  vertex can see past the rest of the car, so wheel arches, ducts, sills and
+  the cabin are shaded. It takes about 0.1–0.3 s at load and costs nothing
+  per frame. Phones and tablets skip it.
 - `trackside.ts` selects the camera positions. `photography.ts` adds
   contact shading, highlight glow and a short shutter effect on High.
   Trackside also focuses on the passing car. Pausing or enabling reduced
@@ -899,6 +907,11 @@ How the world is built (`src/renderer/replay/`, framework-free; the page is
   The grass draws its colour from the terrain, with clumps, short blades,
   dry tips and directional mowing stripes. See [material sources and
   renderer checks](docs/replay-materials.md).
+  Car glass shows its reflections at full strength over a thin tint.
+  `car.ts` corrects imported tyres and glass that are marked as metal.
+- `racingLine.ts` finds the smoothest line round an imported circuit from its
+  road edges. The road is darker and smoother along it, most where cars brake
+  and turn, and paler with dust to either side. It is the same for every lap.
 - `foliage.ts` treats the filtered transparency of wire fences as the fraction
   of each pixel covered by the mesh. This keeps the view through a fence
   continuous as its links become smaller than one pixel. The solid posts

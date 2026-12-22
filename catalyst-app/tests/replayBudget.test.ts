@@ -74,6 +74,9 @@ test('a KTX2 texture is capped by leaving out its top mip levels', () => {
   assert.equal(mipLevelsToSkip(sizes(2000, 1000), 1024, true), 1)
   assert.equal(mipLevelsToSkip(sizes(1500, 700), 1024, false), 1)
   assert.equal(mipLevelsToSkip(sizes(1500, 700), 1024, true), 0)
+  // A maple on a PC: 458 × 572 is not whole blocks, and the next level that is has a few pixels.
+  assert.equal(mipLevelsToSkip(sizes(916, 1144), 1024, true), 0)
+  assert.equal(mipLevelsToSkip(sizes(916, 1144), 1024, false), 1)
 })
 
 test('capCompressedTexture drops the top levels before the first upload', () => {
